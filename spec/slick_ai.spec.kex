@@ -223,8 +223,8 @@ make Quiet, implement: SlickAI.Shell do
   end
 end
 
-let allowance(tool: String, at: Integer) -> String do
-  "[{\"message\":\"m9\",\"channel\":\"general\",\"thread\":\"\",\"user\":\"u1\",\"author\":\"Ada\",\"answer\":\"Permission for ${tool}: Allow\",\"answeredAt\":${at}}]"
+let allowance(tool: String, at: Integer, decided: String = "Allow") -> String do
+  "[{\"message\":\"m9\",\"channel\":\"general\",\"thread\":\"\",\"user\":\"u1\",\"author\":\"Ada\",\"answer\":\"Permission for ${tool}: ${decided}\",\"answeredAt\":${at}}]"
 end
 
 describe("SlickAI.Bot, asking for two tools at once") do
@@ -256,6 +256,39 @@ describe("SlickAI.Bot, asking for two tools at once") do
       Assert.equal(after.granted.get(place), Just(["Bash", "Read"]))
       Assert.equal(after.rulings.get(place), None)
     end
+  end
+end
+
+describe("SlickAI.Bot, a permission taken back") do
+  let place = "acme/channels/general"
+  let bot = Bot {
+    slick: slick,
+    minds: {"claude": Mind.Code(SlickAI.Claude.Local { tools: "default" })},
+    usual: "claude",
+    identity: identity,
+    primed?: true,
+    operators: ["u1"],
+    granted: {"acme/channels/general": ["Bash", "Read"]}
+  }
+  let changed = Happening { kind: "answer", organization: "acme", place: "channels/general", cursor: 9 }
+  let denied = script([told(ada, 0)], []).put(answersSince(0), allowance("Bash", 5, "Deny"))
+
+  it("is no longer allowed, without running anything") do
+    let recorder = Process.spawn(Recorder {})
+    with SlickAI.Shell = Quiet { recorder: recorder } do
+      let after = lookedAt(bot, recorder, changed, denied)
+      Assert.equal(after.granted.get(place), Just(["Read"]))
+      Assert.equal(after.rulings.get(place), Just(["Ada took back your permission to use Bash."]))
+      let calls = recorder.listed().or([])
+      Assert.falsy(calls.any? { |call| call.startsWith?("CLAUDE") })
+      Assert.truthy(calls.any? { |call| call.contains?("I may no longer use *Bash* here") })
+    end
+  end
+
+  it("is taken back by an operator only") do
+    let recorder = Process.spawn(Recorder {})
+    let after = lookedAt(Bot { ...bot, operators: ["u9"] }, recorder, changed, denied)
+    Assert.equal(after.granted.get(place), Just(["Bash", "Read"]))
   end
 end
 

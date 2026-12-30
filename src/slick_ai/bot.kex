@@ -767,8 +767,12 @@ private do
       return modelSet(bot, organization, reply.place, reply.thread, answering(bot, key), model.or(DEFAULT))
     end
 
-    # A decision about a tool counts for one the bot is waiting to hear about.
+    # A decision about a tool counts for one the bot is waiting to hear about,
+    # and a refusal for one it was allowed before, too.
     let waiting = bot.pending.get(key).or([])
+    if let Just(made) = decided
+      return revoked(bot, organization, reply, made) if !made.allowed? && !waiting.contains?(made.tool)
+    end
     return bot if decided.map { |made| !waiting.contains?(made.tool) }.or(false)
 
     let granted = decided.map { |made| allowing(bot.granted, key, made) }.or(bot.granted)
@@ -976,6 +980,23 @@ private do
         Error(reason) => IO.printError("slick-ai-bot: ${reason}")
         Ok(_) => ()
       end
+    }
+  end
+
+  # A tool that was allowed taken back: nothing is run for it, and the AI
+  # hears of it on its next turn. The bot as it was when it was not allowed.
+  foul revoked(bot: Bot, organization: String, reply: Given, made: Decision) -> Bot do
+    let key = "${organization}/${reply.place}"
+    return bot if !bot.granted.get(key).or([]).contains?(made.tool)
+
+    let automatic? = bot.modes.get(key).or("manual") == "auto"
+    let hint = automatic? then " This conversation is in *auto* mode, which asks about no tool: `/mode` changes that." else ""
+    says(bot, organization, reply.place, reply.thread, "I may no longer use *${made.tool}* here without asking.${hint}")
+    let told = bot.rulings.get(key).or([])
+    return Bot {
+      ...bot,
+      granted: allowing(bot.granted, key, made),
+      rulings: bot.rulings.put(key, told + ["${reply.author} took back your permission to use ${made.tool}."])
     }
   end
 
