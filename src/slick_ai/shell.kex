@@ -18,7 +18,7 @@ capability SlickAI.Shell do
   # Runs a program as `run` does, telling meanwhile what it is doing: `step`
   # makes that out of what it has printed so far (SlickAI.Progress). It is
   # stopped after `seconds`, or when it is silent for longer than `patience`.
-  foul follow(command: String, arguments: [String], seconds: Integer, step: String -> Progress, tell: Step -> Void, patience: Patience = Patience {}) -> Result<(Integer, String), String> do
+  foul follow(command: String, arguments: [String], seconds: Integer, step: String -> Progress, tell: Step -> String?, patience: Patience = Patience {}) -> Result<(Integer, String), String> do
     # What a program prints is only had once it ends, so it prints to a file.
     match FS.Directory.createTemporary("slick-ai-bot") do
       Error(reason) => return Error("${reason}")

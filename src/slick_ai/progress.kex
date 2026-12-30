@@ -35,8 +35,10 @@ record Watch do
   looks : Integer = 0
 end
 
-# What is told while it works, and when it was stopped halfway.
-type Step = Doing(String) | Written(String) | Unfinished(String)
+# What is told while it works, and when it was stopped halfway. `Looking`
+# is every look, whether anything changed or not. Whoever is told answers
+# `None` for it to go on, or by whom it is stopped: "by Ada".
+type Step = Looking | Doing(String) | Written(String) | Unfinished(String)
 
 # How long is waited before what was printed is looked at again, in
 # milliseconds.
@@ -54,9 +56,12 @@ let STOPPED = "I was stopped"
 # what it has printed so far, and `step` says what that means. One that is
 # silent for longer than `patience` allows is not waited for: an `Error`
 # that starts with STOPPED.
-foul waited(work: Task<X>, printed: Block<String>, step: String -> Progress, tell: Step -> Void, patience: Patience = Patience {}, watch: Watch = Watch {}) -> X or! Any do
+foul waited(work: Task<X>, printed: Block<String>, step: String -> Progress, tell: Step -> String?, patience: Patience = Patience {}, watch: Watch = Watch {}) -> X or! Any do
   match work.await(EVERY) do
     Error(:timeout) => do
+      if let Just(who) = tell(Looking)
+        return Error("${STOPPED} ${who}.")
+      end
       let sofar = printed()
       let now = step(sofar)
       let due? = watch.looks + 1 >= AGAIN

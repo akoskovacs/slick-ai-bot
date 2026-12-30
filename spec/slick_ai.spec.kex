@@ -39,6 +39,17 @@ make Scripted, implement: SlickAI.Wire do
     end
   end
 
+  foul fetch(url: String, headers: [(String, String)]) -> Binary or! String do
+    @recorder.noted("FETCH ${url}")
+    return Ok("picture".to(Binary).or(Binary.empty))
+  end
+
+  foul upload(url: String, headers: [(String, String)], content: Binary) -> (Integer, String) or! String do
+    let kind = headers.find { |header| let (name, _) = header; name == "Content-Type" }.map { |header| let (_, value) = header; value }.or("")
+    @recorder.noted("UPLOAD ${url} ${kind} ${content.to(String).or("")}")
+    return Ok((200, "{\"file\":\"f9\"}"))
+  end
+
   foul open(url: String) -> Result<Net.HTTP.WebSocket.Connection, String> do
     @recorder.noted("OPEN ${url}")
     return Error("no socket in a spec")
@@ -195,8 +206,8 @@ describe("SlickAI.Progress") do
   it("follows a program while it runs, and has all it printed") do
     let recorder = Process.spawn(Recorder {})
     let tell = do |step: SlickAI.Progress.Step|
-      recorder.noted("${step}")
-      ()
+      recorder.noted("${step}") if step != SlickAI.Progress.Looking
+      None
     end
     let step = { |printed: String| SlickAI.Progress.Progress { written: printed.trim } }
     let ended = SlickAI.Shell.follow("sh", ["-c", "echo one; sleep 2; echo two; exit 3"], 10, step, tell)
@@ -205,7 +216,7 @@ describe("SlickAI.Progress") do
   end
 
   it("stops a program that takes too long") do
-    let ended = SlickAI.Shell.follow("sleep", ["9"], 1, ~SlickAI.Progress.unsaid, { |_| () })
+    let ended = SlickAI.Shell.follow("sleep", ["9"], 1, ~SlickAI.Progress.unsaid, { |_| None })
     Assert.truthy(ended.error?)
   end
 end
@@ -218,7 +229,7 @@ end
 make Quiet, implement: SlickAI.Shell do
   foul run(command: String, arguments: [String], seconds: Integer) -> Result<(Integer, String), String> = Error("not scripted")
 
-  foul follow(command: String, arguments: [String], seconds: Integer, step: String -> SlickAI.Progress.Progress, tell: SlickAI.Progress.Step -> Void, patience: SlickAI.Progress.Patience) -> Result<(Integer, String), String> do
+  foul follow(command: String, arguments: [String], seconds: Integer, step: String -> SlickAI.Progress.Progress, tell: SlickAI.Progress.Step -> String?, patience: SlickAI.Progress.Patience) -> Result<(Integer, String), String> do
     @recorder.noted("CLAUDE ${arguments.join(" ")}")
     return Ok((0, "{\"type\":\"result\",\"result\":\"Done.\",\"session_id\":\"s1\"}"))
   end
@@ -299,8 +310,8 @@ describe("SlickAI.Shell, a program that is stopped") do
   it("is stopped when it is silent, and what it had written is told") do
     let recorder = Process.spawn(Recorder {})
     let tell = do |step: SlickAI.Progress.Step|
-      recorder.noted("${step}")
-      ()
+      recorder.noted("${step}") if step != SlickAI.Progress.Looking
+      None
     end
     let began = Time.monotonicNanos
     let ended = SlickAI.Shell.follow("sh", ["-c", "echo half; exec sleep 71.325"], 60, writes, tell, SlickAI.Progress.Patience { thinking: 1 })
@@ -313,14 +324,19 @@ describe("SlickAI.Shell, a program that is stopped") do
 
   it("is waited for while it goes on printing, or a tool runs") do
     let patience = SlickAI.Progress.Patience { thinking: 1 }
-    let prints = SlickAI.Shell.follow("sh", ["-c", "for i in 1 2 3 4 5 6; do echo $i; sleep 0.4; done"], 60, writes, { |_| () }, patience)
+    let prints = SlickAI.Shell.follow("sh", ["-c", "for i in 1 2 3 4 5 6; do echo $i; sleep 0.4; done"], 60, writes, { |_| None }, patience)
     Assert.truthy(prints.ok?)
     let working = { |printed: String| SlickAI.Progress.Progress { busy?: true } }
-    Assert.truthy(SlickAI.Shell.follow("sleep", ["2.5"], 60, working, { |_| () }, patience).ok?)
+    Assert.truthy(SlickAI.Shell.follow("sleep", ["2.5"], 60, working, { |_| None }, patience).ok?)
+  end
+
+  it("is stopped when whoever is told says so") do
+    let tell = { |step: SlickAI.Progress.Step| step == SlickAI.Progress.Looking then Just("by Ada") else None }
+    Assert.equal(SlickAI.Shell.follow("sleep", ["9"], 60, writes, tell), Error("I was stopped by Ada."))
   end
 
   it("is stopped when it has had all its time") do
-    let ended = SlickAI.Shell.follow("sleep", ["9"], 1, writes, { |_| () })
+    let ended = SlickAI.Shell.follow("sleep", ["9"], 1, writes, { |_| None })
     Assert.equal(ended, Error("I was stopped after 1 second, the longest I may take."))
   end
 
@@ -345,6 +361,64 @@ describe("SlickAI.Progress, what is being written") do
     Assert.equal(SlickAI.Progress.written(begun + delta("Let me look") + begun), "Let me look")
     Assert.equal(SlickAI.Progress.written(begun + delta("Let me look") + begun + delta("Done")), "Done")
     Assert.equal(SlickAI.Progress.written(begun + delta("So") + "{\"type\":\"stream_ev"), "So")
+  end
+end
+
+describe("SlickAI.Inbox, a command that waits") do
+  it("is looked at once, in the place it was used") do
+    let inbox = Process.spawn(Inbox {})
+    let used = Happening { kind: "command", organization: "acme", place: "channels/general", at: 70, cursor: 7 }
+    inbox.put(One(Happening { ...used, kind: "message", cursor: 6 }))
+    inbox.put(One(used))
+    Assert.equal(inbox.command("acme", "channels/random"), Ok(None))
+    Assert.equal(inbox.command("acme", "channels/general"), Ok(Just(70)))
+    Assert.equal(inbox.command("acme", "channels/general"), Ok(None))
+    inbox.put(One(Happening { ...used, at: 80, cursor: 8 }))
+    Assert.equal(inbox.command("acme", "channels/general"), Ok(Just(80)))
+    inbox.heed("i1")
+    Assert.equal(inbox.heeded?("i1"), Ok(true))
+    Assert.equal(inbox.heeded?("i2"), Ok(false))
+  end
+end
+
+describe("SlickAI.Attachments") do
+  it("takes the files an answer names out of what it says") do
+    Assert.equal(SlickAI.Attachments.parted("Here it is:\n[file] a.png\n[file] b.txt"), ("Here it is:", ["a.png", "b.txt"]))
+    Assert.equal(SlickAI.Attachments.parted("Nothing [file] here"), ("Nothing [file] here", []))
+  end
+
+  it("saves what people send, once, and says where") do
+    let recorder = Process.spawn(Recorder {})
+    let Ok(folder) = SlickAI.Attachments.folder("spec-${Time.monotonicNanos}", "acme/channels/general")
+    let shot = SlickAI.Slick.File { id: "f1", name: "../my shot\n.png", kind: "image/png", size: 7 }
+    let message = Message { ...ada, files: [shot] }
+    with SlickAI.Wire = Scripted { recorder: recorder } do
+      let path = "${folder}/f1-_._my_shot_.png"
+      let read = SlickAI.Attachments.read(slick, folder, message)
+      Assert.truthy(read.body.startsWith?("@slick what is 2 + 2?\n[sent a file: "))
+      Assert.truthy(read.body.contains?("saved at ${path}]"))
+      Assert.equal(FS.File.read(path).or(""), "picture")
+      SlickAI.Attachments.read(slick, folder, message)
+      Assert.equal(recorder.listed(), Ok(["FETCH http://slick.test/api/files/f1"]))
+      Assert.falsy(SlickAI.Attachments.read(slick, "", message).body.contains?("saved at"))
+    end
+    FS.Directory.deleteAll(folder)
+  end
+
+  it("sends only what is in the folder's own place for it") do
+    let recorder = Process.spawn(Recorder {})
+    let Ok(folder) = SlickAI.Attachments.folder("spec-${Time.monotonicNanos}", "acme/channels/general")
+    FS.File.write("${folder}/secret", "secret")
+    FS.File.write("${folder}/send/a.png", "mine")
+    System.run("ln", ["-s", "${folder}/secret", "${folder}/send/link.png"])
+    with SlickAI.Wire = Scripted { recorder: recorder } do
+      Assert.equal(SlickAI.Attachments.sent(slick, folder, "a.png"), Ok("f9"))
+      ["../secret", "${folder}/secret", "/etc/hosts", "link.png", "none.png", ""].each { |name|
+        assert(SlickAI.Attachments.sent(slick, folder, name).error?, "${name} was sent")
+      }
+    end
+    Assert.equal(recorder.listed(), Ok(["UPLOAD http://slick.test/api/files image/png mine"]))
+    FS.Directory.deleteAll(folder)
   end
 end
 

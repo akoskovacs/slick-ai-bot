@@ -36,6 +36,14 @@ record Identity do
   operators? : Bool = false
 end
 
+# A file sent with a message.
+record File do
+  id : String
+  name : String
+  kind : String = ""
+  size : Integer = 0
+end
+
 # One message, as far as the bot reads it.
 record Message do
   id : String
@@ -47,6 +55,7 @@ record Message do
   # The message this one replies to; "" for one said in the channel itself.
   thread : String = ""
   replies : Integer = 0
+  files : [File] = []
 end
 
 # What somebody answered a form in one of the bot's own messages with:
@@ -225,13 +234,46 @@ end
 
 # Says something: in the thread of `root`, or in the conversation itself
 # when `root` is "".
-say : Slick -> String -> String -> String -> String -> Result<Message, String>
-foul say(slick, organization, place, root, body) do
+# `files` are the ids of what was uploaded for it.
+foul say(slick: Slick, organization: String, place: String, root: String, body: String, files: [String] = []) -> Message or! String do
   let path = "/api/${organization}/${place}/messages"
-  let words = root.empty? then JSON.stringify({"body": body}) else JSON.stringify({"body": body, "thread": root})
+  let fields : {String: Any} = {"body": body}
+  let placed = root.empty? then fields else fields.put("thread", root)
+  let words = JSON.stringify(files.empty? then placed else placed.put("files", files))
   let sent = asked(slick, "POST", path, words).try
   return Ok(message(sent))
 end
+
+# What a file is, by the end of its name: those Slick shows in the page.
+# Anything else is a download.
+let KINDS = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain",
+  ".log": "text/plain",
+  ".md": "text/plain",
+  ".csv": "text/plain"
+}
+
+# Uploads a file, to go with a message: its id.
+foul upload(slick: Slick, name: String, content: Binary) -> String or! String do
+  let kind = KINDS.get(FS.Path.extension(name).lowerCase).or("application/octet-stream")
+  let headers = [("Authorization", "Bearer ${slick.token}"), ("Content-Type", kind), ("X-Filename", URI.Form.from([("n", name)]).encode.drop(2).replace("+", "%20"))]
+  let (status, answer) = SlickAI.Wire.upload("${slick.base}/api/files", headers, content).try
+  let fields = JSON.parse(answer).map { |value| JSON.fields(value).or({}) }.or({})
+  return Error(text(fields, "error")) if status != 200
+
+  return Ok(text(fields, "file"))
+end
+
+# The bytes of a file sent with a message.
+foul download(slick: Slick, id: String) -> Binary or! String
+  = SlickAI.Wire.fetch("${slick.base}/api/files/${id}", [("Authorization", "Bearer ${slick.token}")])
 
 # Puts an emoji on a message, or takes the bot's own one off again.
 foul react(slick: Slick, organization: String, place: String, message: String, emoji: String) -> Bool or! String do
@@ -323,6 +365,11 @@ private do
     end
   end
 
+  let file(value: JSON.Value) -> File do
+    let fields = JSON.fields(value).or({})
+    File { id: text(fields, "id"), name: text(fields, "name"), kind: text(fields, "type"), size: whole(fields, "size") }
+  end
+
   message : JSON.Value -> Message
   let message(value) do
     let fields = JSON.fields(value).or({})
@@ -334,7 +381,8 @@ private do
       body: text(fields, "body"),
       sentAt: whole(fields, "sentAt"),
       thread: text(fields, "thread"),
-      replies: whole(fields, "replies")
+      replies: whole(fields, "replies"),
+      files: fields.get("files").into { |each| JSON.items(each) }.or([]).map { |each| file(each) }
     }
   end
 

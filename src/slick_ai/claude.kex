@@ -62,6 +62,7 @@ let arguments(local, system, ask) do
   let session = ask.session.empty? then [] else ["--resume", ask.session]
   let allowed = ask.allowed.empty? then [] else ["--allowedTools", ask.allowed.join(",")]
   let mode = !ask.mode.empty? && !local.tools.empty? then ["--permission-mode", ask.mode] else []
+  let folder = ask.folder.empty? || local.tools.empty? then [] else ["--add-dir", ask.folder]
   let kept = local.tools.empty? then ["--no-session-persistence"] else []
   [
     "-p",
@@ -73,7 +74,7 @@ let arguments(local, system, ask) do
     "--verbose",
     "--include-partial-messages",
     "--system-prompt", system
-  ] + kept + model + mode + session + allowed + ["--", ask.prompt]
+  ] + kept + model + mode + session + folder + allowed + ["--", ask.prompt]
 end
 
 # What Claude Code said, from what `claude -p --output-format stream-json`
@@ -98,7 +99,7 @@ let said(exitCode, printed) do
 end
 
 # Asks the local Claude Code, telling meanwhile what it is doing.
-foul answered(local: Local, system: String, ask: Ask, tell: SlickAI.Progress.Step -> Void) -> Result<Answer, String> do
+foul answered(local: Local, system: String, ask: Ask, tell: SlickAI.Progress.Step -> String?) -> Result<Answer, String> do
   let run = arguments(local, system, ask)
   let placed = ["-c", THERE, "sh", local.directory, local.command] + run
   let program = local.directory.empty? then local.command else "sh"

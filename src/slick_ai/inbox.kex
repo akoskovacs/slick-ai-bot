@@ -3,7 +3,7 @@
 # is told meanwhile is taken in here by whoever listens, and waits its turn.
 module SlickAI.Inbox
 
-using SlickAI.Slick, only: [Told, Again]
+using SlickAI.Slick, only: [Told, Again, One, Happening]
 using Net.HTTP.WebSocket, only: [Connection, TextMessage]
 
 record Inbox do
@@ -12,6 +12,10 @@ record Inbox do
   busy? : Bool = false
   # Where Slick listens, while it does.
   socket : Connection? = None
+  # The newest command that was looked at before the bot came to it.
+  looked : Integer = 0
+  # The commands to stop that were heeded, by id.
+  heeded : [String] = []
 end
 
 serving Inbox do
@@ -33,6 +37,23 @@ serving Inbox do
     end
   end
 
+  # When the first command was used that waits in a place, and has not been
+  # looked at yet: it may be one to stop what the bot is doing there.
+  slot command(organization: String, place: String) -> Integer? do
+    let found = @waiting
+      .into { |told| commanded(told) }
+      .find { |used| used.organization == organization && used.place == place && used.cursor > @looked }
+    new.looked = found.map(&.cursor).or(@looked)
+    found.map(&.at)
+  end
+
+  # A command to stop was heeded, so nothing is left to do for it.
+  async slot heed(id: String) do
+    new.heeded = (@heeded + [id]).reverse.take(20).reverse
+  end
+
+  slot heeded?(id: String) -> Bool = @heeded.contains?(id)
+
   # The next telling, or `None` when there is nothing more to do.
   slot take -> Told? do
     new.waiting = @waiting.drop(1)
@@ -42,6 +63,13 @@ serving Inbox do
 end
 
 private do
+  let commanded(told: Told) -> [Happening] do
+    match told do
+      One(happening) when happening.kind == "command" => [happening]
+      _ => []
+    end
+  end
+
   # A full look: a second one right after it would find nothing new.
   let again?(told: Told) -> Bool do
     match told do

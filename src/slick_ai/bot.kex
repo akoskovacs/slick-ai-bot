@@ -41,7 +41,7 @@
 module SlickAI.Bot
 
 using SlickAI.Inbox, only: [Inbox]
-using SlickAI.Progress, only: [Step, Doing, Written, Unfinished, STOPPED]
+using SlickAI.Progress, only: [Step, Looking, Doing, Written, Unfinished, STOPPED]
 using SlickAI.Slick, only: [Slick, Identity, Message, Given, Happening]
 using SlickAI.Mind, only: [Mind, Turn, Ask, Want]
 
@@ -85,10 +85,14 @@ let ADOPT_ASKED = "/adopt"
 
 # The slash commands the bot answers to, as Slick's composer offers them.
 let COMMANDS = [
+  ("stop", "Stop what I am doing here (whoever asked for it, and operators)"),
   ("model", "Choose which AI answers here, and with which model (operators)"),
   ("mode", "Choose how tools are let through here (operators)"),
   ("adopt", "Hand a session begun at the command line to this conversation (operators)")
 ]
+
+# What is said to somebody who used `/stop` when it stopped nothing.
+let NOTHING_STOPPED = "There was nothing to stop here. I can be stopped by whoever asked me, and by operators."
 
 # How much of a message the models of one AI may take: Slick takes a message
 # of at most 4000 characters, and the question has words too.
@@ -674,6 +678,11 @@ private do
   # what these change; anybody else is told so.
   foul commandUsed(bot: Bot, organization: String, use: SlickAI.Slick.Use) -> Bot do
     let key = "${organization}/${use.place}"
+    if use.command == "stop"
+      let heeded? = bot.inbox.map { |inbox| inbox.heeded?(use.id).or(false) }.or(false)
+      says(bot, organization, use.place, use.thread, NOTHING_STOPPED) if !heeded?
+      return bot
+    end
     return bot if !["mode", "model", "adopt"].contains?(use.command)
 
     if !operates?(bot, use.userId)
@@ -901,7 +910,11 @@ private do
       session = SlickAI.Mind.begins(mind)
       sessions = sessions.put(sessionKey(key, ai), session) if !session.empty?
     end
-    let said = conversation(bot.identity.id, messages)
+    let folder = tooled && SlickAI.Mind.filing?(mind) then filed(bot, key) else ""
+    # What was said before its own last answer it has had already, files too.
+    let newer = messages.reduce([]) { |sofar, message| message.userId == bot.identity.id then [] else sofar + [message.id] }
+    let read = messages.map { |message| SlickAI.Attachments.read(bot.slick, !had || newer.contains?(message.id) then folder else "", message) }
+    let said = conversation(bot.identity.id, read)
     let untold = (bot.rulings.get(key).or([]) + [news]).reject(&.empty?).join("\n")
     let turns = untold.empty? then said else followed(said, Turn { role: "user", text: untold })
     # What is asked is the whole conversation on a first turn in a session
@@ -914,16 +927,29 @@ private do
       model: bot.models.get(key).or(""),
       allowed: allowed,
       askable: tooled && mode == "manual" && SlickAI.Mind.gated?(mind) then offered else [],
-      mode: tooled && operator? then mode else ""
+      mode: tooled && operator? then mode else "",
+      folder: folder
     }
-    let system = briefing(bot, ai, organization)
+    let filing = folder.empty? then "" else "\n\n${SlickAI.Attachments.told(folder).join(" ")}"
+    let system = briefing(bot, ai, organization) + filing
+    let asker = messages.filter { |message| !message.bot? }.last.map(&.userId).or("")
     let tell = do |step: Step|
       match step do
-        Doing(what) => SlickAI.Slick.noting(bot.slick, organization, place, what.empty? then THINKING else what, THINKING_SECONDS)
-        Written(text) => written(bot, organization, place, root, text) if !hushed?(text)
-        Unfinished(text) => says(bot, organization, place, root, "${text}\n\n_Not finished._") if !text.empty? && !hushed?(text)
+        Looking => stopper(bot, organization, place, asker)
+        Doing(what) => do
+          SlickAI.Slick.noting(bot.slick, organization, place, what.empty? then THINKING else what, THINKING_SECONDS)
+          None
+        end
+        Written(text) => do
+          let (words, _) = SlickAI.Attachments.parted(text)
+          written(bot, organization, place, root, words) if !hushed?(words)
+          None
+        end
+        Unfinished(text) => do
+          says(bot, organization, place, root, "${text}\n\n_Not finished._") if !text.empty? && !hushed?(text)
+          None
+        end
       end
-      ()
     end
     match SlickAI.Mind.answered(mind, system, turns, ask, tell) do
       Error(reason) => do
@@ -933,9 +959,9 @@ private do
         return Bot { ...bot, sessions: sessions, awaited: bot.awaited.delete(key) }
       end
       Ok(answer) => do
-        let words = unsilenced(answer.text)
-        if !words.empty?
-          says(bot, organization, place, root, words)
+        let (words, names) = SlickAI.Attachments.parted(unsilenced(answer.text))
+        if !words.empty? || !names.empty?
+          gives(bot, organization, place, root, words, folder, names)
         end
         written(bot, organization, place, root, "")
         # One question for each tool refused that may yet be allowed: in
@@ -1000,6 +1026,56 @@ private do
         Ok(_) => ()
       end
     }
+  end
+
+  # The conversation's folder for files; "" when there can be none.
+  foul filed(bot: Bot, key: String) -> String do
+    match SlickAI.Attachments.folder(bot.identity.id, key) do
+      Ok(folder) => return folder
+      Error(reason) => do
+        IO.printError("slick-ai-bot: no files here: ${reason}")
+        return ""
+      end
+    end
+  end
+
+  # Says something with files, by their names in the folder's `send`, and
+  # what of them could not be sent.
+  foul gives(bot: Bot, organization: String, place: String, root: String, words: String, folder: String, names: [String]) -> Void do
+    let tried = names.map { |name| (name, folder.empty? then Error("I can send no files here") else SlickAI.Attachments.sent(bot.slick, folder, name)) }
+    let ids = tried.into { |pair| let (_, made) = pair; made.map { |id| [id] }.or([]) }
+    let failures = tried.into do |pair|
+      match pair do
+        (name, Error(reason)) => ["I could not send ${name}: ${reason}"]
+        _ => []
+      end
+    end
+    let all = ([words] + failures).reject(&.empty?).join("\n\n")
+    return says(bot, organization, place, root, all) if ids.empty?
+
+    let parts = pieces(all, LONGEST)
+    parts.take(parts.count - 1).each { |piece| says(bot, organization, place, root, piece) }
+    match SlickAI.Slick.say(bot.slick, organization, place, root, parts.last.or(""), ids) do
+      Error(reason) => says(bot, organization, place, root, "I could not send my files: ${reason}")
+      Ok(_) => ()
+    end
+  end
+
+  # By whom the bot is told to stop what it is doing in a place, if it is:
+  # `/stop` counts from whoever asked for it, and from an operator.
+  foul stopper(bot: Bot, organization: String, place: String, asker: String) -> String? do
+    if let Just(inbox) = bot.inbox
+      if let Ok(Just(at)) = inbox.command(organization, place)
+        let found = SlickAI.Slick.invocations(bot.slick, organization, at - 1)
+          .or([])
+          .find { |use| use.command == "stop" && use.place == place && (use.userId == asker || operates?(bot, use.userId)) }
+        if let Just(use) = found
+          inbox.heed(use.id)
+          return Just("by ${use.author}")
+        end
+      end
+    end
+    return None
   end
 
   # Shows what the bot has written so far, until it says it.

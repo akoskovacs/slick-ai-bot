@@ -105,7 +105,7 @@ end
 # Asks the local OpenCode. The permissions go down first: when they cannot
 # be written the run must not happen, since what is there would be somebody
 # else's.
-foul answered(local: Local, system: String, ask: Ask, tell: SlickAI.Progress.Step -> Void) -> Result<Answer, String> do
+foul answered(local: Local, system: String, ask: Ask, tell: SlickAI.Progress.Step -> String?) -> Result<Answer, String> do
   return Error("opencode.json could not be written in ${local.directory}") if !SlickAI.Files.place(local.directory, config(ask))
 
   let run = ["-c", THERE, "sh", local.command] + arguments(local, system, ask)

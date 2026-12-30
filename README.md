@@ -67,6 +67,8 @@ In a conversation an operator writes:
 - `/adopt <session id>` — hand a session begun at the command line to this
   conversation, so it goes on from where that one left off; `/adopt <ai>
   <session id>` hands it over and switches the AI too.
+- `/stop` — stop the answer being written here. It counts from whoever asked,
+  and from an operator; what was written so far stays, marked as not finished.
 
 Claude Code keeps its sessions by the folder they were begun in, so the bot
 has to run there to go on from one: `CLAUDE_DIRECTORY=~/Devel/slick tey

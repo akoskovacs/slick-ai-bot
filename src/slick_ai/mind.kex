@@ -45,6 +45,8 @@ record Ask do
   # each, "auto" lets it judge, "plan" only plans. "" leaves it to the
   # provider, which is manual.
   mode : String = ""
+  # A folder it may use besides the one it runs in; "" for none.
+  folder : String = ""
 end
 
 # What came back: the words, the session they were said in ("" for one that
@@ -126,10 +128,16 @@ let gated?(OpenCode(_)) = true
 let gated?(Code(_)) = false
 let gated?(Api(_)) = false
 
+# Whether this AI can be given a folder of files to open and to send from:
+# only the local Claude Code, with its tools.
+filing? : Mind -> Bool
+let filing?(Code(local)) = !local.tools.empty?
+let filing?(_) = false
+
 # Continues a conversation: `turns` is the whole of it, for a mind that
 # keeps nothing; `ask` is what the others are asked. `tell` is told what the
 # AI is doing meanwhile, "" for only thinking.
-answered : Mind -> String -> [Turn] -> Ask -> (SlickAI.Progress.Step -> Void) -> Result<Answer, String>
+answered : Mind -> String -> [Turn] -> Ask -> (SlickAI.Progress.Step -> String?) -> Result<Answer, String>
 foul answered(Muse(local), system, _, ask, tell) = SlickAI.Muse.answered(local, system, ask, tell)
 foul answered(OpenCode(local), system, _, ask, tell) do
   # Reading files needs no permission, so it is allowed whenever the run is

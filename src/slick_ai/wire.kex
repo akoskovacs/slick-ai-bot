@@ -26,6 +26,28 @@ capability SlickAI.Wire do
     end
   end
 
+  # Fetches a file: its bytes.
+  foul fetch(url: String, headers: [(String, String)]) -> Binary or! String do
+    match Headers.from(headers) do
+      Error(reason) => return Error("${reason.message}")
+      Ok(prepared) => match HTTP.request("GET", url, prepared, Binary.empty) do
+        Error(reason) => return Error("${reason.message}")
+        Ok(response) => return response.status.code == 200 then Ok(response.body) else Error("the answer was ${response.status.code}")
+      end
+    end
+  end
+
+  # Sends a file's bytes: the status and the response's text.
+  foul upload(url: String, headers: [(String, String)], content: Binary) -> (Integer, String) or! String do
+    match Headers.from(headers) do
+      Error(reason) => return Error("${reason.message}")
+      Ok(prepared) => match HTTP.request("POST", url, prepared, content) do
+        Error(reason) => return Error("${reason.message}")
+        Ok(response) => return Ok((response.status.code, response.body.to(String).or("")))
+      end
+    end
+  end
+
   # Opens the stream of what happens: Slick's /api/events WebSocket. The
   # token travels in the address, the one way a WebSocket client has.
   foul open(url: String) -> Result<Net.HTTP.WebSocket.Connection, String> do

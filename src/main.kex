@@ -222,11 +222,16 @@ let reached(said: Told) -> Integer do
   end
 end
 
+# How long one wait for the stream lasts, in milliseconds. Nothing can be sent
+# on a connection while something is waited for on it, and the inbox sends
+# what the bot is writing: a long wait here holds the inbox up.
+let LISTENED = 100
+
 # The stream of what happens, until it goes, put in the inbox as it comes;
 # how far the bot has now been told. A message is acknowledged here, and not
 # when the bot comes to it: that may be minutes from now.
 foul listening(slick: Slick, inbox: Server<Inbox>, socket: Connection, cursor: Integer) -> Integer do
-  match socket.receiveMessage(timeout: Just(30.second)) do
+  match socket.receiveMessage(timeout: Just(LISTENED.millisecond)) do
     Ok(TextMessage(words)) => match SlickAI.Slick.read(words) do
       Ok(said) => do
         let waiting? = inbox.put(said).or(false)

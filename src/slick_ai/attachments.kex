@@ -1,0 +1,107 @@
+# SlickAI.Attachments — the files that come and go with messages.
+#
+# Each conversation has a folder of its own, among this person's temporary
+# files. What people send is saved in it, for an AI that can open files; and
+# what the AI wants to send it puts in the folder's `send`, and names on a
+# line of its answer:
+#
+#   [file] chart.png
+#
+# Only what is in `send` goes: an AI may be talked into naming any file, and
+# what it may read of this computer is for its permissions to say.
+module SlickAI.Attachments
+
+using SlickAI.Slick, only: [Slick, Message, File]
+using Units.Data
+
+# What starts a line of an answer that names a file to send.
+let SENDING = "[file] "
+
+# The most files one message takes.
+let MOST = 10
+
+# A conversation's folder, made with its `send` when it is not there, and
+# open to nobody else on this computer.
+foul folder(me: String, conversation: String) -> String or! String do
+  let root = "${FS.Directory.temporary}/slick-ai-bot-${plain(me)}"
+  let path = "${root}/${plain(conversation)}"
+  return Error("${path} could not be made") if FS.Directory.create("${path}/send").error?
+
+  match System.run("chmod", ["700", root]) do
+    Ok(done) => return done.exitCode == 0 then Ok(path) else Error("${root} is somebody else's")
+    Error(reason) => return Error(reason)
+  end
+end
+
+# A message as the AI reads it: what was said, and what came with it. Its
+# files are saved in `folder`; "" when the AI cannot open any, or need not.
+foul read(slick: Slick, folder: String, message: Message) -> Message do
+  return message if message.files.empty?
+
+  let notes = message.files.map { |file| noted(slick, folder, file) }
+  return Message { ...message, body: ([message.body] + notes).reject(&.empty?).join("\n") }
+end
+
+# What an answer says, without the lines that name files, and those files.
+let parted(answer: String) -> (String, [String]) do
+  let lines = answer.split("\n")
+  let names = lines.filter(~naming?).map { |line| line.trim.drop(SENDING.count).trim }
+  return (answer, []) if names.empty?
+
+  (lines.reject(~naming?).join("\n").trim, names.uniq.take(MOST))
+end
+
+# Uploads one file of the folder's `send`, by its name there: its id.
+foul sent(slick: Slick, folder: String, name: String) -> String or! String do
+  let kept = "${folder}/send"
+  # Neither a path out of it nor a link that leads out of it.
+  match FS.Directory.within(kept, name) do
+    None => return Error("it is not in ${kept}")
+    Just(path) => do
+      return Error("it is not in ${kept}") if !FS.Directory.file?(path)
+
+      match FS.File.readBytes(path) do
+        Error(reason) => return Error("${reason}")
+        Ok(content) => return SlickAI.Slick.upload(slick, FS.Path.basename(name), content)
+      end
+    end
+  end
+end
+
+# What the AI is told about sending and opening files.
+let told(folder: String) -> [String] do
+  [
+    "Files people send are saved for you, and the message says where; you",
+    "can open them, pictures too. To send a file or a picture yourself,",
+    "put it in ${folder}/send and write a line of its own in your answer:",
+    "\"${SENDING}name.png\", with only its name there. Nothing from anywhere",
+    "else can be sent, at most ${MOST} files at once, each up to 10 MB."
+  ]
+end
+
+private do
+  let naming?(line: String) -> Bool = line.trim.startsWith?(SENDING) && line.trim.count > SENDING.count
+
+  foul noted(slick: Slick, folder: String, file: File) -> String do
+    let what = "${plain(file.name)} (${file.kind.split("/").map(~plain).join("/")}, ${file.size} bytes)"
+    return "[sent a file: ${what}]" if folder.empty?
+
+    let path = "${folder}/${plain(file.id)}-${plain(file.name)}"
+    return "[sent a file: ${what}, saved at ${path}]" if FS.Directory.file?(path)
+
+    match SlickAI.Slick.download(slick, file.id) do
+      Error(reason) => return "[sent a file: ${what}, which could not be fetched: ${reason}]"
+      Ok(content) => match FS.File.writeBytes(path, content) do
+        Ok(_) => return "[sent a file: ${what}, saved at ${path}]"
+        Error(reason) => return "[sent a file: ${what}, which could not be saved: ${reason}]"
+      end
+    end
+  end
+
+  # A name as one plain word of a path, and of a sentence.
+  let plain(name: String) -> String do
+    let safe = name.chars.map { |char| char.letter? || char.digit? || ".-_".contains?("${char}") then "${char}" else "_" }.join("")
+    let bare = safe.startsWith?(".") then "_${safe.drop(1)}" else safe
+    bare.count > 100 then bare.drop(bare.count - 100) else bare
+  end
+end
