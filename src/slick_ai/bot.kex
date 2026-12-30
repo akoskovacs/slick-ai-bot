@@ -113,6 +113,11 @@ record Bot do
   # The tools it has asked about in each conversation and not been answered
   # on: a decision counts only for one of these.
   pending : {String: [String]} = {}
+  # Those of them it asked about in its last answer: it goes on once all of
+  # these are decided, and not after each.
+  awaited : {String: [String]} = {}
+  # What has been decided of them so far, as the AI will be told it.
+  rulings : {String: [String]} = {}
   # How tools are let through in each conversation an operator has said so
   # in: one of MODES.
   modes : {String: String} = {}
@@ -141,7 +146,7 @@ let HANDLED = 200
 # What the AI is told when what it is to answer was said before its own
 # newest message: written while it was answering, or before it started
 # again.
-let MISSED = "That was said before your last answer, while you were writing it. Answer what in it is still unanswered; if your last answer already covers it, answer exactly \"no reply\"."
+let MISSED = "Some or all of this was said before your last answer, while you were writing it. Answer what in it is still unanswered; if your last answer already covers it, answer exactly \"no reply\"."
 
 # Whether somebody's word counts as an operator's.
 operates? : Bot -> String -> Bool
@@ -287,10 +292,15 @@ end
 # newest message is a person's.
 due? : Identity -> [Message] -> Bool
 let due?(identity, messages) do
+  involved?(identity, messages) && messages.last.map { |newest| !newest.bot? }.or(false)
+end
+
+# Whether the bot takes part in a thread: the first message names it, or it
+# has spoken there before.
+let involved?(identity: Identity, messages: [Message]) -> Bool do
   let asked = messages.first.map { |root| mentions?(identity.name, root.body) }.or(false)
   let joined = messages.any? { |message| message.userId == identity.id }
-  let waiting = messages.last.map { |newest| !newest.bot? }.or(false)
-  (asked || joined) && waiting
+  asked || joined
 end
 
 # An answer as the messages it is sent as: whole when it fits, and
@@ -396,6 +406,29 @@ foul polled(bot) do
   return Bot { ...after, primed?: bot.primed? || after.faults == current.faults }
 end
 
+# What the bot puts on a message it has seen and will come to.
+let SEEN = "👀"
+
+# Shows whoever wrote a message that it has been seen. In a channel the bot
+# reads whole, most of what is said is not for it, so there it only says so
+# when the message has to wait.
+foul acknowledge(slick: Slick, happening: Happening, waiting?: Bool) -> Void do
+  let private? = happening.place.startsWith?("dm/")
+  return if happening.kind != "message"
+  return if happening.access == "all" && !private? && !waiting?
+
+  let root = happening.thread.empty? then happening.message else happening.thread
+  let said = SlickAI.Slick.thread(slick, happening.organization, happening.place, root)
+    .or([])
+    .any? { |message| message.id == happening.message && !message.bot? }
+  return if !said
+
+  match SlickAI.Slick.react(slick, happening.organization, happening.place, happening.message, SEEN) do
+    Ok(_) => ()
+    Error(reason) => IO.printError("slick-ai-bot: ${reason}")
+  end
+end
+
 # One thing Slick told the bot happened, looked at. The bot afterwards.
 foul told(bot: Bot, happening: Happening) -> Bot do
   return polled(bot) if !bot.primed?
@@ -448,21 +481,30 @@ private do
   foul heard(bot: Bot, organization: String, place: String) -> Bot do
     match SlickAI.Slick.recent(bot.slick, organization, place) do
       Ok(messages) => do
-        let fresh = messages.any? { |message| !message.bot? && !bot.seen.has?(message.id) }
+        let unseen = messages.filter { |message| !message.bot? && !bot.seen.has?(message.id) }
         let older = messages.count - REMEMBERED
         let recent = older > 0 then messages.drop(older) else messages
-        let behind = recent.last.map { |newest| newest.userId == bot.identity.id }.or(false)
-        let asker = recent.filter { |message| !message.bot? }.last.map { |message| message.userId }.or("")
-        let spoken = if !bot.primed? || !fresh
-          bot
-        else
-          behind then continued(bot, organization, place, "", recent, MISSED, operates?(bot, asker)) else answered(bot, organization, place, "", recent)
-        end
+        let due? = bot.primed? && !unseen.empty?
+        let spoken = due? then caughtUp(bot, organization, place, "", recent, unseen) else bot
         let seen = messages.reduce(spoken.seen) { |sofar, message| sofar.put(message.id, message.replies) }
         return Bot { ...spoken, seen: seen }
       end
       Error(reason) => return faulted(bot, reason)
     end
+  end
+
+  # Answers what has not been seen of a conversation. The AI is told only
+  # what is new, and that is taken to be what follows the bot's own newest
+  # message: so whatever was written before it — while the bot was busy — is
+  # said again, in full, or it would never be read.
+  foul caughtUp(bot: Bot, organization: String, place: String, root: String, messages: [Message], unseen: [Message]) -> Bot do
+    let later = messages.reduce([]) { |sofar, message| message.userId == bot.identity.id then [] else sofar + [message.id] }
+    let missed? = unseen.any? { |message| !later.contains?(message.id) }
+    return answered(bot, organization, place, root, messages) if !missed?
+
+    let words = unseen.map { |message| spoken(bot.identity.id, message).text }.join("\n\n")
+    let operators? = unseen.all? { |message| operates?(bot, message.userId) }
+    return continued(bot, organization, place, root, messages, "${words}\n\n${MISSED}", operators?)
   end
 
   # One channel or group chat looked at: every message that changed since
@@ -499,12 +541,12 @@ private do
       return heard(bot, happening.organization, happening.place)
     end
     if !happening.thread.empty?
-      return attendedThread(bot, happening.organization, happening.place, happening.thread)
+      return attendedThread(bot, happening.organization, happening.place, happening.thread, happening.message)
     end
     # Slick lists none of such a channel's messages, not even the one that
     # names the bot: only that message's own thread can be read.
     if happening.access == "mentions"
-      return attendedThread(bot, happening.organization, happening.place, happening.message)
+      return attendedThread(bot, happening.organization, happening.place, happening.message, happening.message)
     end
 
     match SlickAI.Slick.recent(bot.slick, happening.organization, happening.place) do
@@ -538,11 +580,16 @@ private do
     end
   end
 
-  # Reads a thread and, if the bot is due in it, answers there.
-  foul attendedThread(bot: Bot, organization: String, place: String, root: String) -> Bot do
+  # Reads a thread one message of which Slick told of, `told`, and answers
+  # there what is new since: if the bot takes part in it, and has not come to
+  # that message already.
+  foul attendedThread(bot: Bot, organization: String, place: String, root: String, told: String) -> Bot do
     match SlickAI.Slick.thread(bot.slick, organization, place, root) do
       Ok(messages) => do
-        let spoken = due?(bot.identity, messages) then answered(bot, organization, place, root, messages) else bot
+        let since = messages.find { |message| message.id == told }.map { |message| message.sentAt }.or(0)
+        let unseen = messages.filter { |message| !message.bot? && message.sentAt >= since && !bot.seen.has?(message.id) }
+        let due = unseen.any? { |message| message.id == told } && involved?(bot.identity, messages)
+        let spoken = due then caughtUp(bot, organization, place, root, messages, unseen) else bot
         let seen = messages.reduce(spoken.seen) { |sofar, message| sofar.put(message.id, message.replies) }
         return Bot { ...spoken, seen: seen }
       end
@@ -726,8 +773,23 @@ private do
 
     let granted = decided.map { |made| allowing(bot.granted, key, made) }.or(bot.granted)
     let unanswered = decided.map { |made| waiting.reject { |tool| tool == made.tool } }.or(waiting)
-    let heard = Bot { ...bot, granted: granted, pending: bot.pending.put(key, unanswered) }
-    let news = decided.map { |made| ruling(reply.author, made) }.or("${reply.author} answered your form:\n${reply.answer}")
+    # Tools asked about together are decided together: the bot goes on once,
+    # when the last of them is.
+    let told = bot.rulings.get(key).or([])
+    let rulings = decided.map { |made| told + [ruling(reply.author, made)] }.or(told)
+    let awaited = bot.awaited.get(key).or([])
+    let left = decided.map { |made| awaited.reject { |tool| tool == made.tool } }.or([])
+    let heard = Bot {
+      ...bot,
+      granted: granted,
+      pending: bot.pending.put(key, unanswered),
+      awaited: bot.awaited.put(key, left),
+      rulings: bot.rulings.put(key, rulings)
+    }
+    return heard if left.count < awaited.count && !left.empty?
+
+    # What was decided is kept in `rulings`, and told from there.
+    let news = decided.set? then "" else "${reply.author} answered your form:\n${reply.answer}"
     match gathered(bot, organization, reply.place, reply.thread) do
       Ok(messages) => return continued(heard, organization, reply.place, reply.thread, messages, news, operator?)
       Error(reason) => do
@@ -823,7 +885,8 @@ private do
       sessions = sessions.put(sessionKey(key, ai), session) if !session.empty?
     end
     let said = conversation(bot.identity.id, messages)
-    let turns = news.empty? then said else followed(said, Turn { role: "user", text: news })
+    let untold = (bot.rulings.get(key).or([]) + [news]).reject(&.empty?).join("\n")
+    let turns = untold.empty? then said else followed(said, Turn { role: "user", text: untold })
     # What is asked is the whole conversation on a first turn in a session
     # — and always, with an AI that keeps no session and so knows nothing
     # of what was said before. On any other turn only the newest thing said.
@@ -837,11 +900,15 @@ private do
       mode: tooled && operator? then mode else ""
     }
     let system = briefing(bot, ai, organization)
-    match SlickAI.Mind.answered(mind, system, turns, ask) do
+    let tell = do |doing: String|
+      SlickAI.Slick.noting(bot.slick, organization, place, doing.empty? then THINKING else doing, THINKING_SECONDS)
+      ()
+    end
+    match SlickAI.Mind.answered(mind, system, turns, ask, tell) do
       Error(reason) => do
         IO.printError("slick-ai-bot: ${reason}")
         says(bot, organization, place, root, "I could not answer that: ${reason}")
-        return Bot { ...bot, sessions: sessions }
+        return Bot { ...bot, sessions: sessions, awaited: bot.awaited.delete(key) }
       end
       Ok(answer) => do
         let words = unsilenced(answer.text)
@@ -853,6 +920,7 @@ private do
         # nobody — except with one that names its own tools, which are
         # asked about however the mode is set, each by its own name.
         var pending = bot.pending.get(key).or([])
+        var awaited : [String] = []
         if !answer.session.empty? && tooled
           sessions = sessions.put(sessionKey(key, ai), answer.session)
         end
@@ -860,13 +928,20 @@ private do
         if tooled && asking
           let wanted = answer.wanted.map { |want| want.tool }.uniq
           let tools = SlickAI.Mind.gated?(mind) then wanted.filter { |tool| offered.contains?(tool) } else wanted
-          tools.filter { |tool| !granted.contains?(tool) }.each { |tool|
+          awaited = tools.filter { |tool| !granted.contains?(tool) }
+          awaited.each { |tool|
             let want = answer.wanted.find { |each| each.tool == tool }.or(Want { tool: tool })
             says(bot, organization, place, root, request(want))
           }
           pending = tools.reduce(pending) { |named, tool| named.contains?(tool) then named else named + [tool] }
         end
-        return Bot { ...bot, sessions: sessions, pending: bot.pending.put(key, pending) }
+        return Bot {
+          ...bot,
+          sessions: sessions,
+          pending: bot.pending.put(key, pending),
+          awaited: bot.awaited.put(key, awaited),
+          rulings: bot.rulings.delete(key)
+        }
       end
     end
   end

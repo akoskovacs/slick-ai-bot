@@ -1,0 +1,112 @@
+# SlickAI.Progress — what an AI is doing while it works, as the bot's status
+# in Slick says it: "Reading chat.kex", "Running tey test".
+#
+# Everybody in the conversation sees it, so it names a file or a program and
+# nothing more: never a whole command, which may hold a secret.
+module SlickAI.Progress
+
+using JSON
+
+# How long is waited before what was printed is looked at again, in
+# milliseconds.
+let EVERY = 2000
+
+# How many looks may pass before the same thing is said again: Slick takes a
+# status back after thirty seconds.
+let AGAIN = 10
+
+# Waits for a program to end, and tells what it is doing: when that changes,
+# and again every so often while it does not. `printed` reads what it has
+# printed so far, and `step` says what that means.
+foul waited(work: Task<X>, printed: Block<String>, step: String -> String, tell: String -> Void, last: String = "", looks: Integer = 0) -> X or! Any do
+  match work.await(EVERY) do
+    Error(:timeout) => do
+      let now = step(printed())
+      let due? = now != last || looks + 1 >= AGAIN
+      tell(now) if due?
+      return waited(work, printed, step, tell, now, due? then 0 else looks + 1)
+    end
+    ended => return ended
+  end
+end
+
+# For an AI that does not say what it is doing: only that it still is.
+let unsaid(_: String) -> String = ""
+
+# What Claude Code is doing, from the events it has printed, one a line: the
+# tool it is using, or "" while it thinks.
+let claude(printed: String) -> String do
+  # The last line may be half written.
+  let lines = printed.split("\n")
+  let events = lines
+    .take(lines.count - 1)
+    .filter { |line| line.contains?("\"type\":\"assistant\"") || line.contains?("\"type\":\"user\"") }
+  match JSON.parse(events.last.or("")) do
+    Error(_) => ""
+    Ok(event) => used(event)
+  end
+end
+
+private do
+  let used(event: JSON.Value) -> String do
+    let blocks = event
+      .fields
+      .into(&.get("message"))
+      .into { |message| JSON.fields(message) }
+      .into(&.get("content"))
+      .into { |content| JSON.items(content) }
+      .or([])
+      .map { |block| JSON.fields(block).or({}) }
+    blocks
+      .filter { |block| text(block, "type") == "tool_use" }
+      .last
+      .map { |block| doing(text(block, "name"), block.get("input").into { |input| JSON.fields(input) }.or({})) }
+      .or("")
+  end
+
+  let doing(tool: String, input: {String: JSON.Value}) -> String do
+    match tool do
+      "Read" => "Reading ${file(input)}"
+      "Edit" => "Editing ${file(input)}"
+      "Write" => "Writing ${file(input)}"
+      "NotebookEdit" => "Editing a notebook"
+      "Bash" => "Running ${program(text(input, "command"))}"
+      "Grep" => "Searching the files"
+      "Glob" => "Searching the files"
+      "WebSearch" => "Searching the web"
+      "WebFetch" => "Reading a web page"
+      "Agent" => "Waiting for a helper"
+      "Task" => "Waiting for a helper"
+      _ => "Working"
+    end
+  end
+
+  let file(input: {String: JSON.Value}) -> String do
+    let name = text(input, "file_path").split("/").last.or("")
+    name.empty? then "a file" else name
+  end
+
+  # The program a command runs, and what it is told to do when that is one
+  # plain word: "git status". Anything less plain is only "a command".
+  let program(command: String) -> String do
+    let words = command.trim.split("\n").first.or("").split(" ").reject(&.empty?)
+    let name = words.first.or("")
+    return "a command" if !plain?(name) || HIDDEN.contains?(name)
+
+    let second = words.at(1).or("")
+    TOLD.contains?(name) && plain?(second) then "${name} ${second}" else name
+  end
+
+  # Programs whose first word after them is what they do, not what they do
+  # it to.
+  let TOLD = ["git", "gh", "tey", "npm", "docker", "cargo", "make"]
+
+  # Words that start a command without saying what it runs.
+  let HIDDEN = ["cd", "export", "set", "for", "if", "while", "env", "sudo"]
+
+  let plain?(word: String) -> Bool do
+    !word.empty? && word.count <= 20 && word.chars.all? { |char| char.lower? || char.digit? || "-_:".contains?("${char}") }
+  end
+
+  let text(fields: {String: JSON.Value}, name: String) -> String = "${fields.get(name).or("")}"
+end

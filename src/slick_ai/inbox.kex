@@ -1,0 +1,37 @@
+# SlickAI.Inbox — what Slick has told the bot and the bot has not come to
+# yet. The bot does one thing at a time, and an answer may take minutes: what
+# is told meanwhile is taken in here by whoever listens, and waits its turn.
+module SlickAI.Inbox
+
+using SlickAI.Slick, only: [Told, Again]
+
+record Inbox do
+  waiting : [Told] = []
+  # Whether the bot is busy with the last thing it took.
+  busy? : Bool = false
+end
+
+serving Inbox do
+  # Takes in one telling. Whether it has to wait for something else.
+  slot put(told: Told) -> Bool do
+    new.waiting = again?(told) && @waiting.last.map(~again?).or(false) then @waiting else @waiting + [told]
+    @busy? || !@waiting.empty?
+  end
+
+  # The next telling, or `None` when there is nothing more to do.
+  slot take -> Told? do
+    new.waiting = @waiting.drop(1)
+    new.busy? = !@waiting.empty?
+    @waiting.first
+  end
+end
+
+private do
+  # A full look: a second one right after it would find nothing new.
+  let again?(told: Told) -> Bool do
+    match told do
+      Again(_) => true
+      _ => false
+    end
+  end
+end

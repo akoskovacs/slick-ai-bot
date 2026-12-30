@@ -74,6 +74,7 @@ using SlickAI.OpenCode, as: OpenCodeProvider
 using SlickAI.Claude, as: ClaudeProvider
 using SlickAI.Mind, only: [Mind]
 using SlickAI.Bot, only: [Bot]
+using SlickAI.Inbox, only: [Inbox]
 using FS
 using Net.HTTP.WebSocket, only: [TextMessage, CloseMessage, Connection]
 
@@ -197,38 +198,49 @@ foul token(command: String) -> String do
   return required(own.empty? then "SLICK_TOKEN" else named.get(command).or("SLICK_TOKEN"))
 end
 
-# What the stream told, acted on: the bot afterwards, and how far it has now
-# been told. `Again` is a full look, as a bot that could only look would
-# take now and then.
-foul heard(bot: Bot, said: Told) -> (Bot, Integer) do
+# What the stream told, acted on. `Again` is a full look, as a bot that could
+# only look would take now and then.
+foul heard(bot: Bot, said: Told) -> Bot do
   match said do
-    Again(cursor) => return (SlickAI.Bot.polled(bot), cursor)
-    CaughtUp(cursor) => return (bot, cursor)
-    One(happening) => return (SlickAI.Bot.told(bot, happening), happening.cursor)
+    Again(_) => return SlickAI.Bot.polled(bot)
+    CaughtUp(_) => return bot
+    One(happening) => return SlickAI.Bot.told(bot, happening)
   end
 end
 
-# The stream of what happens, until it goes; the bot afterwards, and how
-# far it has now been told. What it knows is written down after each
-# telling.
-foul listening(bot: Bot, socket: Connection, cursor: Integer, state: String) -> (Bot, Integer) do
+# How far the bot has been told, after a telling.
+let reached(said: Told) -> Integer do
+  match said do
+    Again(cursor) => cursor
+    CaughtUp(cursor) => cursor
+    One(happening) => happening.cursor
+  end
+end
+
+# The stream of what happens, until it goes, put in the inbox as it comes;
+# how far the bot has now been told. A message is acknowledged here, and not
+# when the bot comes to it: that may be minutes from now.
+foul listening(slick: Slick, inbox: Server<Inbox>, socket: Connection, cursor: Integer) -> Integer do
   match socket.receiveMessage(timeout: Just(30.second)) do
     Ok(TextMessage(words)) => match SlickAI.Slick.read(words) do
       Ok(said) => do
-        let (after, far) = heard(bot, said)
-        SlickAI.State.saved(after, state)
-        return listening(after, socket, far, state)
+        let waiting? = inbox.put(said).or(false)
+        match said do
+          One(happening) => SlickAI.Bot.acknowledge(slick, happening, waiting?)
+          _ => ()
+        end
+        return listening(slick, inbox, socket, reached(said))
       end
       Error(reason) => do
         IO.printError("slick-ai-bot: ${reason}")
-        return listening(bot, socket, cursor, state)
+        return listening(slick, inbox, socket, cursor)
       end
     end
-    Ok(CloseMessage(_, _)) => return (bot, cursor)
-    Ok(_) => return listening(bot, socket, cursor, state)
+    Ok(CloseMessage(_, _)) => return cursor
+    Ok(_) => return listening(slick, inbox, socket, cursor)
     Error(reason) => do
-      return listening(bot, socket, cursor, state) if reason.kind == Net.Timeout
-      return (bot, cursor)
+      return listening(slick, inbox, socket, cursor) if reason.kind == Net.Timeout
+      return cursor
     end
   end
 end
@@ -244,20 +256,37 @@ foul remembering() -> String do
   return path
 end
 
-# Carries the bot and its cursor across reconnections without mutable loop locals.
-foul listeningFor(bot: Bot, cursor: Integer, state: String, pause: Integer) -> Void do
-  match SlickAI.Wire.open(SlickAI.Slick.stream(bot.slick, cursor)) do
-    Ok(socket) => do
-      let (after, far) = listening(bot, socket, cursor, state)
-      listeningFor(after, far, state, pause)
-    end
+# Listens for good, connecting again whenever the stream goes. While there is
+# none the bot is told to look for itself, every `pause` seconds.
+foul listeningFor(slick: Slick, inbox: Server<Inbox>, cursor: Integer, pause: Integer) -> Void do
+  match SlickAI.Wire.open(SlickAI.Slick.stream(slick, cursor)) do
+    Ok(socket) => listeningFor(slick, inbox, listening(slick, inbox, socket, cursor), pause)
     Error(reason) => do
       IO.printError("slick-ai-bot: ${reason}")
-      let after = SlickAI.Bot.polled(bot)
-      SlickAI.State.saved(after, state)
+      inbox.put(Again(cursor))
       Task.sleep(pause.second)
-      listeningFor(after, cursor, state, pause)
+      listeningFor(slick, inbox, cursor, pause)
     end
+  end
+end
+
+# How long the bot waits before it looks in its inbox again, in milliseconds.
+let IDLE = 200
+
+# Acts on what is in the inbox, one thing at a time, for as long as somebody
+# listens. What the bot knows is written down after each.
+foul attending(bot: Bot, inbox: Server<Inbox>, listener: Task<Void>, state: String) -> Void do
+  match inbox.take do
+    Ok(Just(said)) => do
+      let after = heard(bot, said)
+      SlickAI.State.saved(after, state)
+      attending(after, inbox, listener, state)
+    end
+    Ok(None) => match listener.await(IDLE) do
+      Error(:timeout) => attending(bot, inbox, listener, state)
+      ended => failed("no longer listening to Slick: ${ended}")
+    end
+    Error(reason) => failed("the inbox is gone: ${reason}")
   end
 end
 
@@ -286,7 +315,9 @@ main(args) do
       end
       let started = Bot { slick: slick, minds: minds, usual: usual, identity: identity, operators: operators, appointed: identity.operators }
       let bot = SlickAI.State.restored(started, state)
-      listeningFor(bot, 0, state, pause)
+      let inbox = Process.spawn(Inbox {})
+      let listener = Task.start { listeningFor(slick, inbox, 0, pause) }
+      attending(bot, inbox, listener, state)
     end
   end
 end

@@ -5,6 +5,7 @@ using SlickAI.Slick, only: [Slick, Identity, Message, Happening, Again, CaughtUp
 using SlickAI.Claude, only: [Settings]
 using SlickAI.Mind, only: [Mind, Turn, Ask]
 using SlickAI.Bot, only: [Bot]
+using SlickAI.Inbox, only: [Inbox]
 
 # What a scripted network was asked, in order.
 record Recorder do
@@ -164,6 +165,110 @@ describe("SlickAI.Muse") do
     ].join("\n")
     Assert.equal(SlickAI.Muse.finished(printed), "Hello")
     Assert.equal(SlickAI.Muse.finished("Plain words"), "Plain words")
+  end
+end
+
+# One of Claude Code's events: a tool it uses.
+let toolUse(tool: String, input: {String: Any}) -> String do
+  let block : {String: Any} = {"type": "tool_use", "name": tool, "input": input}
+  let content : [Any] = [block]
+  "${JSON.stringify({"type": "assistant", "message": {"content": content}})}\n"
+end
+
+describe("SlickAI.Progress") do
+  it("says which tool Claude is using, and nothing once it has answered") do
+    let reading = toolUse("Read", {"file_path": "/a/b/chat.kex"})
+    Assert.equal(SlickAI.Progress.claude(""), "")
+    Assert.equal(SlickAI.Progress.claude(reading), "Reading chat.kex")
+    Assert.equal(SlickAI.Progress.claude("${reading}{\"type\":\"user\"}\n"), "")
+    Assert.equal(SlickAI.Progress.claude("${reading}{\"type\":\"us"), "Reading chat.kex")
+  end
+
+  it("names the program a command runs, and never what may be secret in it") do
+    let ran = { |command: String| SlickAI.Progress.claude(toolUse("Bash", {"command": command})) }
+    Assert.equal(ran("tey test spec/a.kex"), "Running tey test")
+    Assert.equal(ran("curl -H 'Authorization: x' http://a"), "Running curl")
+    Assert.equal(ran("TOKEN=abc tey run"), "Running a command")
+    Assert.equal(ran("cd /a && ls"), "Running a command")
+  end
+
+  it("follows a program while it runs, and has all it printed") do
+    let recorder = Process.spawn(Recorder {})
+    let tell = do |doing: String|
+      recorder.noted(doing)
+      ()
+    end
+    let ended = SlickAI.Shell.follow("sh", ["-c", "echo one; sleep 3; echo two; exit 3"], 10, { |printed| printed.trim }, tell)
+    Assert.equal(ended, Ok((3, "one\ntwo\n")))
+    Assert.equal(recorder.listed().or([]), ["one"])
+  end
+
+  it("stops a program that takes too long") do
+    let ended = SlickAI.Shell.follow("sleep", ["9"], 1, ~SlickAI.Progress.unsaid, { |_| () })
+    Assert.truthy(ended.error?)
+  end
+end
+
+# A Claude Code that asks for nothing more, and notes what it was asked.
+record Quiet do
+  recorder : Server<Recorder>
+end
+
+make Quiet, implement: SlickAI.Shell do
+  foul run(command: String, arguments: [String], seconds: Integer) -> Result<(Integer, String), String> = Error("not scripted")
+
+  foul follow(command: String, arguments: [String], seconds: Integer, step: String -> String, tell: String -> Void) -> Result<(Integer, String), String> do
+    @recorder.noted("CLAUDE ${arguments.join(" ")}")
+    return Ok((0, "{\"type\":\"result\",\"result\":\"Done.\",\"session_id\":\"s1\"}"))
+  end
+end
+
+let allowance(tool: String, at: Integer) -> String do
+  "[{\"message\":\"m9\",\"channel\":\"general\",\"thread\":\"\",\"user\":\"u1\",\"author\":\"Ada\",\"answer\":\"Permission for ${tool}: Allow\",\"answeredAt\":${at}}]"
+end
+
+describe("SlickAI.Bot, asking for two tools at once") do
+  it("goes on once, when both are decided") do
+    let recorder = Process.spawn(Recorder {})
+    let place = "acme/channels/general"
+    let bot = Bot {
+      slick: slick,
+      minds: {"claude": Mind.Code(SlickAI.Claude.Local { tools: "default" })},
+      usual: "claude",
+      identity: identity,
+      primed?: true,
+      operators: ["u1"],
+      pending: {"acme/channels/general": ["Bash", "Read"]},
+      awaited: {"acme/channels/general": ["Bash", "Read"]}
+    }
+    let decided = Happening { kind: "answer", organization: "acme", place: "channels/general", cursor: 9 }
+    with SlickAI.Shell = Quiet { recorder: recorder } do
+      let one = script([told(ada, 0)], []).put(answersSince(0), allowance("Bash", 5))
+      let waiting = lookedAt(bot, recorder, decided, one)
+      Assert.equal(recorder.listed().or([]).count { |call| call.startsWith?("CLAUDE") }, 0)
+
+      let two = script([told(ada, 0)], []).put(answersSince(5), allowance("Read", 6))
+      let after = lookedAt(waiting, recorder, decided, two)
+      let runs = recorder.listed().or([]).filter { |call| call.startsWith?("CLAUDE") }
+      Assert.equal(runs.count, 1)
+      Assert.truthy(runs.first.or("").contains?("use Bash"))
+      Assert.truthy(runs.first.or("").contains?("use Read"))
+      Assert.equal(after.granted.get(place), Just(["Bash", "Read"]))
+      Assert.equal(after.rulings.get(place), None)
+    end
+  end
+end
+
+describe("SlickAI.Inbox") do
+  it("gives what arrived in order, and says what has to wait") do
+    let inbox = Process.spawn(Inbox {})
+    Assert.equal(inbox.put(CaughtUp(1)), Ok(false))
+    Assert.equal(inbox.take, Ok(Just(CaughtUp(1))))
+    Assert.equal(inbox.put(Again(2)), Ok(true))
+    Assert.equal(inbox.put(Again(3)), Ok(true))
+    Assert.equal(inbox.take, Ok(Just(Again(2))))
+    Assert.equal(inbox.take, Ok(None))
+    Assert.equal(inbox.put(CaughtUp(4)), Ok(false))
   end
 end
 

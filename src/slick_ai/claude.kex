@@ -67,15 +67,18 @@ let arguments(local, system, ask) do
     "--disable-slash-commands",
     "--strict-mcp-config",
     "--setting-sources", "",
-    "--output-format", "json",
+    "--output-format", "stream-json",
+    "--verbose",
     "--system-prompt", system
   ] + kept + model + mode + session + allowed + ["--", ask.prompt]
 end
 
-# What Claude Code said, from what `claude -p --output-format json` printed.
+# What Claude Code said, from what `claude -p --output-format stream-json`
+# printed: the last of its events, the result.
 said : Integer -> String -> Result<Answer, String>
 let said(exitCode, printed) do
-  match JSON.parse(printed.trim) do
+  let ending = printed.split("\n").filter { |line| line.contains?("\"type\":\"result\"") }.last.or("")
+  match JSON.parse(ending) do
     Error(_) => Error("claude exited ${exitCode} without an answer")
     Ok(value) => do
       let fields = JSON.fields(value).or({})
@@ -91,13 +94,12 @@ let said(exitCode, printed) do
   end
 end
 
-# Asks the local Claude Code.
-answered : Local -> String -> Ask -> Result<Answer, String>
-foul answered(local, system, ask) do
+# Asks the local Claude Code, telling meanwhile what it is doing.
+foul answered(local: Local, system: String, ask: Ask, tell: String -> Void) -> Result<Answer, String> do
   let run = arguments(local, system, ask)
   let placed = ["-c", THERE, "sh", local.directory, local.command] + run
   let program = local.directory.empty? then local.command else "sh"
-  match SlickAI.Shell.run(program, local.directory.empty? then run else placed, local.seconds) do
+  match SlickAI.Shell.follow(program, local.directory.empty? then run else placed, local.seconds, ~SlickAI.Progress.claude, tell) do
     Ok((exitCode, printed)) => return said(exitCode, printed)
     Error(reason) => return Error("${local.command} could not be run: ${reason}")
   end

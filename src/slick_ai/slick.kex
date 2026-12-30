@@ -233,6 +233,13 @@ foul say(slick, organization, place, root, body) do
   return Ok(message(sent))
 end
 
+# Puts an emoji on a message, or takes the bot's own one off again.
+foul react(slick: Slick, organization: String, place: String, message: String, emoji: String) -> Bool or! String do
+  let path = "/api/${organization}/${place}/reactions"
+  asked(slick, "POST", path, JSON.stringify({"message": message, "emoji": emoji})).try
+  return Ok(true)
+end
+
 # Says what the bot is doing in a conversation, for `seconds` or until it
 # speaks.
 noting : Slick -> String -> String -> String -> Integer -> Result<Bool, String>

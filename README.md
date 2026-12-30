@@ -43,6 +43,12 @@ SLICK_OPERATORS=u1791…,u4823… tey all
 Whether the AIs have tools at all is decided when the bot starts: start
 it again after giving a bot without operators its first one.
 
+### While it works
+
+The bot's status in Slick says what it is doing until it answers: "Reading
+chat.kex", "Running tey test". It names a file or a program, never a whole
+command. Muse and OpenCode only say "Thinking".
+
 ### What it remembers
 
 Its sessions — adopted ones too — and each conversation's AI, model, mode
@@ -133,6 +139,7 @@ src/main.kex            the entrypoint, the environment, and the stream
 src/slick_ai/wire.kex   the one way out to the network (HTTP + WebSocket)
 src/slick_ai/slick.kex  Slick's bot API, as much as the bot uses
 src/slick_ai/mind.kex   which AI is asked, in one shape whatever it is
+src/slick_ai/progress.kex  what an AI is doing, as the bot's status says it
 src/slick_ai/muse.kex   the local Muse
 src/slick_ai/opencode.kex  the local OpenCode
 src/slick_ai/claude.kex    Claude Code, or Anthropic's API

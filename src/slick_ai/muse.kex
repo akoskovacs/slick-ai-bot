@@ -107,12 +107,11 @@ let finished(printed) do
 end
 
 # Asks the local Muse.
-answered : Local -> String -> Ask -> Result<Answer, String>
-foul answered(local, system, ask) do
+foul answered(local: Local, system: String, ask: Ask, tell: String -> Void) -> Result<Answer, String> do
   let run = arguments(local, system, ask)
   let placed = ["-c", THERE, "sh", local.directory, local.command] + run
   let program = local.directory.empty? then local.command else "sh"
-  match SlickAI.Shell.run(program, local.directory.empty? then run else placed, local.seconds) do
+  match SlickAI.Shell.follow(program, local.directory.empty? then run else placed, local.seconds, ~SlickAI.Progress.unsaid, tell) do
     Ok((exitCode, printed)) => return said(exitCode, printed)
     Error(reason) => return Error("${local.command} could not be run: ${reason}")
   end

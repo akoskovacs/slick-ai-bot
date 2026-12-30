@@ -127,17 +127,18 @@ let gated?(Code(_)) = false
 let gated?(Api(_)) = false
 
 # Continues a conversation: `turns` is the whole of it, for a mind that
-# keeps nothing; `ask` is what the others are asked.
-answered : Mind -> String -> [Turn] -> Ask -> Result<Answer, String>
-foul answered(Muse(local), system, _, ask) = SlickAI.Muse.answered(local, system, ask)
-foul answered(OpenCode(local), system, _, ask) do
+# keeps nothing; `ask` is what the others are asked. `tell` is told what the
+# AI is doing meanwhile, "" for only thinking.
+answered : Mind -> String -> [Turn] -> Ask -> (String -> Void) -> Result<Answer, String>
+foul answered(Muse(local), system, _, ask, tell) = SlickAI.Muse.answered(local, system, ask, tell)
+foul answered(OpenCode(local), system, _, ask, tell) do
   # Reading files needs no permission, so it is allowed whenever the run is
   # a tooled one.
   let reading = local.tools.empty? then ask.allowed else ask.allowed + ["Read"]
-  return SlickAI.OpenCode.answered(local, system, Ask { ...ask, allowed: reading })
+  return SlickAI.OpenCode.answered(local, system, Ask { ...ask, allowed: reading }, tell)
 end
-foul answered(Code(local), system, _, ask) = SlickAI.Claude.answered(local, system, ask)
-foul answered(Api(settings), system, turns, _) = SlickAI.Claude.asked(settings, system, turns)
+foul answered(Code(local), system, _, ask, tell) = SlickAI.Claude.answered(local, system, ask, tell)
+foul answered(Api(settings), system, turns, _, _) = SlickAI.Claude.asked(settings, system, turns)
 
 # A new session for a conversation to go on in: "" for a mind that opens
 # none itself — the first answer names it (`Answer.session`) — and always ""
