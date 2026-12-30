@@ -274,6 +274,12 @@ let stream(slick, after) do
   "${root}/api/events?after=${after}&token=${slick.token}"
 end
 
+# What the bot has written so far of what it is about to say, as Slick is
+# told it over the stream; "" for nothing any more.
+let writing(organization: String, place: String, root: String, text: String) -> String do
+  JSON.stringify({"kind": "writing", "organization": organization, "place": place, "thread": root, "text": text})
+end
+
 # What the stream said: `Again` — start again, with one full look, from the
 # cursor; `CaughtUp` — the telling of what was missed has ended, and what
 # comes now happens as it happens; `One` — one thing happened.

@@ -3,6 +3,7 @@
 # The local Muse, OpenCode and Claude Code are commands, and they are run
 # through here. A spec replaces it, the way it replaces `SlickAI.Wire`.
 using FS
+using SlickAI.Progress, only: [Progress, Step, Unfinished]
 
 capability SlickAI.Shell do
   # Runs a program with its arguments, each passed as it is — no shell reads
@@ -16,7 +17,7 @@ capability SlickAI.Shell do
 
   # Runs a program as `run` does, telling meanwhile what it is doing: `step`
   # makes that out of what it has printed so far (SlickAI.Progress).
-  foul follow(command: String, arguments: [String], seconds: Integer, step: String -> String, tell: String -> Void) -> Result<(Integer, String), String> do
+  foul follow(command: String, arguments: [String], seconds: Integer, step: String -> Progress, tell: Step -> Void) -> Result<(Integer, String), String> do
     # What a program prints is only had once it ends, so it prints to a file.
     match FS.Directory.createTemporary("slick-ai-bot") do
       Error(reason) => return Error("${reason}")
@@ -30,7 +31,11 @@ capability SlickAI.Shell do
         FS.Directory.deleteAll(folder)
         match outcome do
           Ok((Ok(finished), printed)) => return Ok((finished.exitCode, printed))
-          Ok((Error(reason), _)) => return Error(reason)
+          Ok((Error(reason), printed)) => do
+            let written = step(printed).written
+            tell(Unfinished(written)) if !written.empty?
+            return Error(reason)
+          end
           Error(reason) => return Error("${reason}")
         end
       end

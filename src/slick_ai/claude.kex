@@ -69,6 +69,7 @@ let arguments(local, system, ask) do
     "--setting-sources", "",
     "--output-format", "stream-json",
     "--verbose",
+    "--include-partial-messages",
     "--system-prompt", system
   ] + kept + model + mode + session + allowed + ["--", ask.prompt]
 end
@@ -95,7 +96,7 @@ let said(exitCode, printed) do
 end
 
 # Asks the local Claude Code, telling meanwhile what it is doing.
-foul answered(local: Local, system: String, ask: Ask, tell: String -> Void) -> Result<Answer, String> do
+foul answered(local: Local, system: String, ask: Ask, tell: SlickAI.Progress.Step -> Void) -> Result<Answer, String> do
   let run = arguments(local, system, ask)
   let placed = ["-c", THERE, "sh", local.directory, local.command] + run
   let program = local.directory.empty? then local.command else "sh"

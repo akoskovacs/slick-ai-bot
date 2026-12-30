@@ -40,6 +40,8 @@
 # writing `/mode`: the bot answers with a form — manual, auto or plan.
 module SlickAI.Bot
 
+using SlickAI.Inbox, only: [Inbox]
+using SlickAI.Progress, only: [Step, Doing, Written, Unfinished]
 using SlickAI.Slick, only: [Slick, Identity, Message, Given, Happening]
 using SlickAI.Mind, only: [Mind, Turn, Ask, Want]
 
@@ -118,6 +120,8 @@ record Bot do
   awaited : {String: [String]} = {}
   # What has been decided of them so far, as the AI will be told it.
   rulings : {String: [String]} = {}
+  # What Slick is told what the bot is writing through, when it is connected.
+  inbox : Server<Inbox>? = None
   # How tools are let through in each conversation an operator has said so
   # in: one of MODES.
   modes : {String: String} = {}
@@ -904,8 +908,12 @@ private do
       mode: tooled && operator? then mode else ""
     }
     let system = briefing(bot, ai, organization)
-    let tell = do |doing: String|
-      SlickAI.Slick.noting(bot.slick, organization, place, doing.empty? then THINKING else doing, THINKING_SECONDS)
+    let tell = do |step: Step|
+      match step do
+        Doing(what) => SlickAI.Slick.noting(bot.slick, organization, place, what.empty? then THINKING else what, THINKING_SECONDS)
+        Written(text) => written(bot, organization, place, root, text) if !hushed?(text)
+        Unfinished(text) => says(bot, organization, place, root, "${text}\n\n_I was stopped before I had finished this._") if !hushed?(text)
+      end
       ()
     end
     match SlickAI.Mind.answered(mind, system, turns, ask, tell) do
@@ -919,6 +927,7 @@ private do
         if !words.empty?
           says(bot, organization, place, root, words)
         end
+        written(bot, organization, place, root, "")
         # One question for each tool refused that may yet be allowed: in
         # manual mode only, since auto leaves it to the AI and plan to
         # nobody — except with one that names its own tools, which are
@@ -981,6 +990,20 @@ private do
         Ok(_) => ()
       end
     }
+  end
+
+  # Shows what the bot has written so far, until it says it.
+  foul written(bot: Bot, organization: String, place: String, root: String, text: String) -> Void do
+    if let Just(inbox) = bot.inbox
+      inbox.tell(SlickAI.Slick.writing(organization, place, root, text))
+    end
+    ()
+  end
+
+  # Whether what is written so far may yet be that there is nothing to say.
+  let hushed?(text: String) -> Bool do
+    let start = text.trim.lowerCase
+    SILENT.startsWith?(start) || start.startsWith?(SILENT)
   end
 
   # A tool that was allowed taken back: nothing is run for it, and the AI

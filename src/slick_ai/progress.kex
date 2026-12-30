@@ -7,23 +7,34 @@ module SlickAI.Progress
 
 using JSON
 
+# What an AI has done so far: what it is doing, "" while it thinks, and the
+# newest thing it has written.
+record Progress do
+  doing : String = ""
+  written : String = ""
+end
+
+# What is told while it works, and when it was stopped halfway.
+type Step = Doing(String) | Written(String) | Unfinished(String)
+
 # How long is waited before what was printed is looked at again, in
 # milliseconds.
-let EVERY = 2000
+let EVERY = 500
 
 # How many looks may pass before the same thing is said again: Slick takes a
-# status back after thirty seconds.
-let AGAIN = 10
+# status back after thirty seconds, and what is being written too.
+let AGAIN = 40
 
-# Waits for a program to end, and tells what it is doing: when that changes,
-# and again every so often while it does not. `printed` reads what it has
-# printed so far, and `step` says what that means.
-foul waited(work: Task<X>, printed: Block<String>, step: String -> String, tell: String -> Void, last: String = "", looks: Integer = 0) -> X or! Any do
+# Waits for a program to end, and tells what it is doing and writing: when
+# that changes, and again every so often while it does not. `printed` reads
+# what it has printed so far, and `step` says what that means.
+foul waited(work: Task<X>, printed: Block<String>, step: String -> Progress, tell: Step -> Void, last: Progress = Progress {}, looks: Integer = 0) -> X or! Any do
   match work.await(EVERY) do
     Error(:timeout) => do
       let now = step(printed())
-      let due? = now != last || looks + 1 >= AGAIN
-      tell(now) if due?
+      let due? = looks + 1 >= AGAIN
+      tell(Doing(now.doing)) if due? || now.doing != last.doing
+      tell(Written(now.written)) if !now.written.empty? && (due? || now.written != last.written)
       return waited(work, printed, step, tell, now, due? then 0 else looks + 1)
     end
     ended => return ended
@@ -31,11 +42,35 @@ foul waited(work: Task<X>, printed: Block<String>, step: String -> String, tell:
 end
 
 # For an AI that does not say what it is doing: only that it still is.
-let unsaid(_: String) -> String = ""
+let unsaid(_: String) -> Progress = Progress {}
+
+# What Claude Code is doing and has written, from the events it has printed.
+let claude(printed: String) -> Progress = Progress { doing: tooling(printed), written: written(printed) }
+
+# The newest message Claude Code has written anything in, as far as it has:
+# its text comes in pieces, each an event. What a helper of its own writes
+# is not its answer.
+let written(printed: String) -> String do
+  let lines = printed.split("\n")
+  let pieces = lines
+    .take(lines.count - 1)
+    .filter { |line| line.contains?("\"type\":\"stream_event\"") && line.contains?("\"parent_tool_use_id\":null") }
+  let (newest, _) = pieces.reduce(([], false)) do |sofar, line|
+    let (kept, over?) = sofar
+    if line.contains?("\"type\":\"message_start\"")
+      (kept, true)
+    elif line.contains?("\"type\":\"text_delta\"")
+      (over? then [line] else kept + [line], false)
+    else
+      sofar
+    end
+  end
+  newest.map { |line| piece(line) }.join("").trim
+end
 
 # What Claude Code is doing, from the events it has printed, one a line: the
 # tool it is using, or "" while it thinks.
-let claude(printed: String) -> String do
+let tooling(printed: String) -> String do
   # The last line may be half written.
   let lines = printed.split("\n")
   let events = lines
@@ -48,6 +83,20 @@ let claude(printed: String) -> String do
 end
 
 private do
+  # The text one `text_delta` event adds.
+  let piece(line: String) -> String do
+    JSON.parse(line)
+      .map { |event| JSON.fields(event).or({}) }
+      .or({})
+      .get("event")
+      .into { |event| JSON.fields(event) }
+      .into(&.get("delta"))
+      .into { |delta| JSON.fields(delta) }
+      .into(&.get("text"))
+      .into { |text| text.to(String) }
+      .or("")
+  end
+
   let used(event: JSON.Value) -> String do
     let blocks = event
       .fields

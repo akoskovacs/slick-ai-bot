@@ -260,7 +260,10 @@ end
 # none the bot is told to look for itself, every `pause` seconds.
 foul listeningFor(slick: Slick, inbox: Server<Inbox>, cursor: Integer, pause: Integer) -> Void do
   match SlickAI.Wire.open(SlickAI.Slick.stream(slick, cursor)) do
-    Ok(socket) => listeningFor(slick, inbox, listening(slick, inbox, socket, cursor), pause)
+    Ok(socket) => do
+      inbox.connected(socket)
+      listeningFor(slick, inbox, listening(slick, inbox, socket, cursor), pause)
+    end
     Error(reason) => do
       IO.printError("slick-ai-bot: ${reason}")
       inbox.put(Again(cursor))
@@ -317,7 +320,7 @@ main(args) do
       let bot = SlickAI.State.restored(started, state)
       let inbox = Process.spawn(Inbox {})
       let listener = Task.start { listeningFor(slick, inbox, 0, pause) }
-      attending(bot, inbox, listener, state)
+      attending(Bot { ...bot, inbox: Just(inbox) }, inbox, listener, state)
     end
   end
 end

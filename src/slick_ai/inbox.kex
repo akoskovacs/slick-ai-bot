@@ -4,11 +4,14 @@
 module SlickAI.Inbox
 
 using SlickAI.Slick, only: [Told, Again]
+using Net.HTTP.WebSocket, only: [Connection, TextMessage]
 
 record Inbox do
   waiting : [Told] = []
   # Whether the bot is busy with the last thing it took.
   busy? : Bool = false
+  # Where Slick listens, while it does.
+  socket : Connection? = None
 end
 
 serving Inbox do
@@ -16,6 +19,18 @@ serving Inbox do
   slot put(told: Told) -> Bool do
     new.waiting = again?(told) && @waiting.last.map(~again?).or(false) then @waiting else @waiting + [told]
     @busy? || !@waiting.empty?
+  end
+
+  # Slick can be told things here from now on.
+  async slot connected(socket: Connection) do
+    new.socket = Just(socket)
+  end
+
+  # Tells Slick something, if it listens: what is lost is told again soon.
+  foul async slot tell(words: String) do
+    if let Just(socket) = @socket
+      new.socket = socket.send(TextMessage(words)).ok? then @socket else None
+    end
   end
 
   # The next telling, or `None` when there is nothing more to do.

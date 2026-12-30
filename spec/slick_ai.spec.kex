@@ -178,14 +178,14 @@ end
 describe("SlickAI.Progress") do
   it("says which tool Claude is using, and nothing once it has answered") do
     let reading = toolUse("Read", {"file_path": "/a/b/chat.kex"})
-    Assert.equal(SlickAI.Progress.claude(""), "")
-    Assert.equal(SlickAI.Progress.claude(reading), "Reading chat.kex")
-    Assert.equal(SlickAI.Progress.claude("${reading}{\"type\":\"user\"}\n"), "")
-    Assert.equal(SlickAI.Progress.claude("${reading}{\"type\":\"us"), "Reading chat.kex")
+    Assert.equal(SlickAI.Progress.tooling(""), "")
+    Assert.equal(SlickAI.Progress.tooling(reading), "Reading chat.kex")
+    Assert.equal(SlickAI.Progress.tooling("${reading}{\"type\":\"user\"}\n"), "")
+    Assert.equal(SlickAI.Progress.tooling("${reading}{\"type\":\"us"), "Reading chat.kex")
   end
 
   it("names the program a command runs, and never what may be secret in it") do
-    let ran = { |command: String| SlickAI.Progress.claude(toolUse("Bash", {"command": command})) }
+    let ran = { |command: String| SlickAI.Progress.tooling(toolUse("Bash", {"command": command})) }
     Assert.equal(ran("tey test spec/a.kex"), "Running tey test")
     Assert.equal(ran("curl -H 'Authorization: x' http://a"), "Running curl")
     Assert.equal(ran("TOKEN=abc tey run"), "Running a command")
@@ -194,13 +194,14 @@ describe("SlickAI.Progress") do
 
   it("follows a program while it runs, and has all it printed") do
     let recorder = Process.spawn(Recorder {})
-    let tell = do |doing: String|
-      recorder.noted(doing)
+    let tell = do |step: SlickAI.Progress.Step|
+      recorder.noted("${step}")
       ()
     end
-    let ended = SlickAI.Shell.follow("sh", ["-c", "echo one; sleep 3; echo two; exit 3"], 10, { |printed| printed.trim }, tell)
+    let step = { |printed: String| SlickAI.Progress.Progress { written: printed.trim } }
+    let ended = SlickAI.Shell.follow("sh", ["-c", "echo one; sleep 2; echo two; exit 3"], 10, step, tell)
     Assert.equal(ended, Ok((3, "one\ntwo\n")))
-    Assert.equal(recorder.listed().or([]), ["one"])
+    Assert.equal(recorder.listed().or([]).first.or("").contains?("one"), true)
   end
 
   it("stops a program that takes too long") do
@@ -217,7 +218,7 @@ end
 make Quiet, implement: SlickAI.Shell do
   foul run(command: String, arguments: [String], seconds: Integer) -> Result<(Integer, String), String> = Error("not scripted")
 
-  foul follow(command: String, arguments: [String], seconds: Integer, step: String -> String, tell: String -> Void) -> Result<(Integer, String), String> do
+  foul follow(command: String, arguments: [String], seconds: Integer, step: String -> SlickAI.Progress.Progress, tell: SlickAI.Progress.Step -> Void) -> Result<(Integer, String), String> do
     @recorder.noted("CLAUDE ${arguments.join(" ")}")
     return Ok((0, "{\"type\":\"result\",\"result\":\"Done.\",\"session_id\":\"s1\"}"))
   end
@@ -289,6 +290,20 @@ describe("SlickAI.Bot, a permission taken back") do
     let recorder = Process.spawn(Recorder {})
     let after = lookedAt(Bot { ...bot, operators: ["u9"] }, recorder, changed, denied)
     Assert.equal(after.granted.get(place), Just(["Bash", "Read"]))
+  end
+end
+
+describe("SlickAI.Progress, what is being written") do
+  let event = { |inner: String| "{\"type\":\"stream_event\",\"event\":${inner},\"parent_tool_use_id\":null}\n" }
+  let begun = event("{\"type\":\"message_start\"}")
+  let delta = { |text: String| event("{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"${text}\"}}") }
+
+  it("is the newest message with any text, as far as it has come") do
+    Assert.equal(SlickAI.Progress.written(""), "")
+    Assert.equal(SlickAI.Progress.written(begun + delta("Let me") + delta(" look")), "Let me look")
+    Assert.equal(SlickAI.Progress.written(begun + delta("Let me look") + begun), "Let me look")
+    Assert.equal(SlickAI.Progress.written(begun + delta("Let me look") + begun + delta("Done")), "Done")
+    Assert.equal(SlickAI.Progress.written(begun + delta("So") + "{\"type\":\"stream_ev"), "So")
   end
 end
 

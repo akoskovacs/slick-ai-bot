@@ -129,7 +129,7 @@ let gated?(Api(_)) = false
 # Continues a conversation: `turns` is the whole of it, for a mind that
 # keeps nothing; `ask` is what the others are asked. `tell` is told what the
 # AI is doing meanwhile, "" for only thinking.
-answered : Mind -> String -> [Turn] -> Ask -> (String -> Void) -> Result<Answer, String>
+answered : Mind -> String -> [Turn] -> Ask -> (SlickAI.Progress.Step -> Void) -> Result<Answer, String>
 foul answered(Muse(local), system, _, ask, tell) = SlickAI.Muse.answered(local, system, ask, tell)
 foul answered(OpenCode(local), system, _, ask, tell) do
   # Reading files needs no permission, so it is allowed whenever the run is
