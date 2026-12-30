@@ -6,7 +6,7 @@ capability SlickAI.Shell do
   # Runs a program with its arguments, each passed as it is — no shell reads
   # them — and stops it after `seconds`. Its exit code and what it printed.
   foul run(command: String, arguments: [String], seconds: Integer) -> Result<(Integer, String), String> do
-    match Process.run(command, arguments, seconds * 1000) do
+    match System.run(command, arguments, seconds * 1000) do
       Ok(finished) => return Ok((finished.exitCode, finished.stdout))
       Error(reason) => return Error(reason)
     end

@@ -87,16 +87,16 @@ end
 said : Integer -> String -> Result<Answer, String>
 let said(exitCode, printed) do
   let lines = printed.split("\n").reject { |line| line.trim.empty? }
-  let events = lines.flatMap { |line| kept(line) }
+  let events = lines.into { |line| kept(line) }
   let bad = lines.reject { |line| kept(line).count == 1 }.first.or("").take(80)
   return Error("opencode printed something that is not JSON: ${bad}") if events.count != lines.count
 
-  let failures = events.flatMap { |event| failed(event) }
+  let failures = events.into { |event| failed(event) }
   return Error(failures.first.or("opencode failed")) if !failures.empty?
   return Error("opencode exited ${exitCode} without an answer") if exitCode != 0
 
-  let texts = events.flatMap { |event| spoken(event) }
-  let wanted = events.flatMap { |event| refused(event) }
+  let texts = events.into { |event| spoken(event) }
+  let wanted = events.into { |event| refused(event) }
   return Error("opencode answered with no text") if texts.empty? && wanted.empty?
 
   Ok(Answer { text: texts.join("\n\n").trim, session: meetings(events), wanted: wanted })
@@ -154,7 +154,7 @@ private do
   end
 
   # One printed line as the event it is: nothing when it is not JSON.
-  kept : String -> [Any]
+  kept : String -> [JSON.Value]
   let kept(line) do
     match JSON.parse(line) do
       Ok(event) => return [event]
@@ -163,16 +163,16 @@ private do
   end
 
   # Why a run failed, when the event says it did.
-  failed : Any -> [String]
+  failed : JSON.Value -> [String]
   let failed(value) do
-    let event : {String: Any} = value
+    let event = JSON.fields(value).or({})
     return [] if "${event.get("type").or("")}" != "error"
 
-    let none : {String: Any} = {}
-    let detail : {String: Any} = event.get("error").flatMap { |each|
-      let found : {String: Any} = each
-      found.get("data")
-    }.or(none)
+    let detail = event.get("error")
+      .into { |each| JSON.fields(each) }
+      .into(&.get("data"))
+      .into { |each| JSON.fields(each) }
+      .or({})
     let words = "${detail.get("message").or("")}"
     let status = "${detail.get("statusCode").or("")}"
     return ["opencode failed"] if words.empty?
@@ -181,22 +181,21 @@ private do
   end
 
   # What an event says, when it says anything.
-  spoken : Any -> [String]
+  spoken : JSON.Value -> [String]
   let spoken(value) do
-    let event : {String: Any} = value
+    let event = JSON.fields(value).or({})
     return [] if "${event.get("type").or("")}" != "text"
 
-    let none : {String: Any} = {}
-    let part : {String: Any} = event.get("part").or(none)
+    let part = event.get("part").into { |each| JSON.fields(each) }.or({})
     let words = "${part.get("text").or("")}".trim
     words.empty? then [] else [words]
   end
 
   # The session the events were said in: the first one any of them names.
-  meetings : [Any] -> String
+  meetings : [JSON.Value] -> String
   let meetings(events) do
-    events.flatMap { |value|
-      let event : {String: Any} = value
+    events.into { |value|
+      let event = JSON.fields(value).or({})
       let named = "${event.get("sessionID").or("")}"
       named.empty? then [] else [named]
     }.first.or("")
@@ -205,19 +204,18 @@ private do
   # What an event refused, when it is a tool refused for want of
   # permission. A tool that ran and failed is not refused: it says so
   # itself, with what came back.
-  refused : Any -> [Want]
+  refused : JSON.Value -> [Want]
   let refused(value) do
-    let event : {String: Any} = value
+    let event = JSON.fields(value).or({})
     return [] if "${event.get("type").or("")}" != "tool_use"
 
-    let none : {String: Any} = {}
-    let part : {String: Any} = event.get("part").or(none)
-    let state : {String: Any} = part.get("state").or(none)
+    let part = event.get("part").into { |each| JSON.fields(each) }.or({})
+    let state = part.get("state").into { |each| JSON.fields(each) }.or({})
     let denied = "${state.get("error").or("")}"
     return [] if "${state.get("status").or("")}" != "error" || !denied.contains?("rejected permission")
 
     let tool = "${part.get("tool").or("")}"
-    let input : {String: Any} = state.get("input").or(none)
+    let input = state.get("input").into { |each| JSON.fields(each) }.or({})
     [Want { tool: grouped(tool), detail: telling(input) }]
   end
 
@@ -235,10 +233,10 @@ private do
 
   # What a refused tool wanted to do with it: the telling part of what it
   # was called with, or the whole of it.
-  telling : {String: Any} -> String
+  telling : {String: JSON.Value} -> String
   let telling(input) do
     let telling = ["command", "filePath", "file_path", "url", "query", "pattern", "path"]
-      .flatMap { |name| input.get(name).map { |found| ["${found}"] }.or([]) }
+      .into { |name| input.get(name).map { |found| ["${found}"] }.or([]) }
     telling.first.or(JSON.stringify(input)).take(600)
   end
 end

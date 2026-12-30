@@ -26,7 +26,7 @@ foul restored(bot, path) do
         return bot
       end
       Ok(value) => do
-        let fields : {String: Any} = value
+        let fields = JSON.fields(value).or({})
         return Bot {
           ...bot,
           sessions: words(fields, "sessions"),
@@ -37,7 +37,7 @@ foul restored(bot, path) do
           models: words(fields, "models"),
           answeredAt: whole(fields, "answeredAt"),
           invokedAt: whole(fields, "invokedAt"),
-          handled: listed(fields.get("handled").or([]))
+          handled: fields.get("handled").map { |each| listed(each) }.or([])
         }
       end
     end
@@ -60,19 +60,18 @@ foul saved(bot, path) do
     "handled": bot.handled
   }
   match FS.File.write("${path}.tmp", JSON.stringify(fields)) do
-    Ok(_) => do
-      if !FS.File.rename("${path}.tmp", path)
-        IO.printError("slick-ai-bot: could not write ${path}")
-      end
+    Ok(_) => match FS.File.rename("${path}.tmp", path) do
+      Ok(_) => ()
+      Error(reason) => IO.printError("slick-ai-bot: could not write ${path}: ${reason}")
     end
     Error(reason) => IO.printError("slick-ai-bot: could not write ${path}: ${reason}")
   end
 end
 
 private do
-  words : {String: Any} -> String -> {String: String}
+  words : {String: JSON.Value} -> String -> {String: String}
   let words(fields, name) do
-    let found : {String: Any} = fields.get(name).or({})
+    let found = fields.get(name).into { |each| JSON.fields(each) }.or({})
     found.entries.reduce({}) { |sofar, entry|
       match entry do
         (key, value) => sofar.put(key, "${value}")
@@ -80,9 +79,9 @@ private do
     }
   end
 
-  lists : {String: Any} -> String -> {String: [String]}
+  lists : {String: JSON.Value} -> String -> {String: [String]}
   let lists(fields, name) do
-    let found : {String: Any} = fields.get(name).or({})
+    let found = fields.get(name).into { |each| JSON.fields(each) }.or({})
     found.entries.reduce({}) { |sofar, entry|
       match entry do
         (key, value) => sofar.put(key, listed(value))
@@ -90,12 +89,11 @@ private do
     }
   end
 
-  listed : Any -> [String]
+  listed : JSON.Value -> [String]
   let listed(value) do
-    let found : [Any] = value
-    found.map { |each| "${each}" }
+    JSON.items(value).or([]).map { |each| "${each}" }
   end
 
-  whole : {String: Any} -> String -> Integer
+  whole : {String: JSON.Value} -> String -> Integer
   let whole(fields, name) = "${fields.get(name).or(0)}".to(Integer).or(0)
 end

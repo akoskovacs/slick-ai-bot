@@ -97,8 +97,8 @@ let finished(printed) do
   lines.reduce("") { |found, line|
     match JSON.parse(line) do
       Ok(value) => do
-        let fields : {String: Any} = value
-        let payload : {String: Any} = fields.get("payload").or({})
+        let fields = JSON.fields(value).or({})
+        let payload = fields.get("payload").into { |each| JSON.fields(each) }.or({})
         "${fields.get("payload_type").or("")}" == "run.terminal.completed" then "${payload.get("text").or("")}" else found
       end
       Error(_) => found
@@ -122,7 +122,7 @@ end
 # `NEED TOOL Bash: ls -la` wants Bash, to run `ls -la`.
 wants : String -> [Want]
 let wants(answer) do
-  answer.split("\n").flatMap { |line| need(line.trim) }
+  answer.split("\n").into { |line| need(line.trim) }
 end
 
 # An answer as it is said: with the `NEED TOOL` lines taken out.
@@ -140,7 +140,7 @@ private do
   # for each of the tools there are that is not among them.
   gated : [String] -> [String]
   let gated(allowed) do
-    KNOWN.flatMap { |tool|
+    KNOWN.into { |tool|
       allowed.contains?(tool) then [] else [flag(tool)]
     }
   end

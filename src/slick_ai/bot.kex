@@ -178,7 +178,7 @@ foul minding(bot: Bot, ai: String) -> Mind do
       Just(mind) => return mind
       None => match bot.minds.values.first do
         Just(mind) => return mind
-        None => return Muse(SlickAI.Muse.Local {})
+        None => return Mind.Muse(SlickAI.Muse.Local {})
       end
     end
   end
@@ -300,7 +300,7 @@ let pieces(answer, longest) do
   return [answer] if answer.chars.count <= longest
 
   answer.split("\n\n")
-    .flatMap { |paragraph| chopped(paragraph, longest) }
+    .into { |paragraph| chopped(paragraph, longest) }
     .reduce([]) { |done, part| packed(done, part, longest) }
 end
 
@@ -500,6 +500,11 @@ private do
     end
     if !happening.thread.empty?
       return attendedThread(bot, happening.organization, happening.place, happening.thread)
+    end
+    # Slick lists none of such a channel's messages, not even the one that
+    # names the bot: only that message's own thread can be read.
+    if happening.access == "mentions"
+      return attendedThread(bot, happening.organization, happening.place, happening.message)
     end
 
     match SlickAI.Slick.recent(bot.slick, happening.organization, happening.place) do

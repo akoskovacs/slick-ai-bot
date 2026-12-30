@@ -3,7 +3,7 @@ using FS
 using Random
 using SlickAI.Slick, only: [Slick, Identity, Message, Happening, Again, CaughtUp, One]
 using SlickAI.Claude, only: [Settings]
-using SlickAI.Mind, only: [Turn, Ask, Api, Code, Muse, OpenCode]
+using SlickAI.Mind, only: [Mind, Turn, Ask]
 using SlickAI.Bot, only: [Bot]
 
 # What a scripted network was asked, in order.
@@ -12,13 +12,13 @@ record Recorder do
 end
 
 serving Recorder do
-  foul slot noted(call: String) -> Reply<Bool> do
+  foul slot noted(call: String) -> Bool do
     new.calls = @calls + [call]
-    return { new, reply: true }
+    return true
   end
 
-  foul slot listed -> Reply<[String]> do
-    return { reply: @calls }
+  foul slot listed -> [String] do
+    return @calls
   end
 end
 
@@ -46,7 +46,7 @@ end
 
 let slick = Slick { base: "http://slick.test", token: "slick_bot_spec" }
 let identity = Identity { id: "b1", name: "slick", organizations: ["acme"] }
-let api = Api(Settings { key: "sk-ant-spec", base: "http://anthropic.test" })
+let api = Mind.Api(Settings { key: "sk-ant-spec", base: "http://anthropic.test" })
 
 let ada = Message { id: "m1", userId: "u1", author: "Ada", body: "@slick what is 2 + 2?" }
 let four = Message { id: "m2", userId: "b1", author: "slick", bot?: true, body: "4", thread: "m1" }
@@ -265,6 +265,16 @@ describe("SlickAI.Bot, looking at Slick") do
     Assert.equal(posts.count, 3)
     Assert.equal(posts.last.or(""), "${POST} {\"body\":\"It is 4.\",\"thread\":\"m1\"}")
     Assert.equal(spoken.seen.get("m1"), Just(0))
+  end
+
+  it("answers what names it in a channel whose messages it may not list") do
+    let recorder = Process.spawn(Recorder {})
+    let primed = Bot { slick: slick, minds: {"claude": api}, usual: "claude", identity: identity, primed?: true }
+
+    let happening = Happening { kind: "message", organization: "acme", place: "channels/general", message: "m1", cursor: 7, access: "mentions" }
+    lookedAt(primed, recorder, happening, script([], [told(ada, 0)]))
+    let posts = recorder.listed().or([]).filter { |call| call.startsWith?("${POST} ") }
+    Assert.equal(posts, ["${POST} {\"body\":\"It is 4.\",\"thread\":\"m1\"}"])
   end
 
   it("says nothing when the AI answers that there is nothing to add") do

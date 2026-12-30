@@ -1,9 +1,9 @@
 package "slick-ai-bot" do
   version("0.1.0")
   description("An AI as a bot in Slick: Muse, OpenCode or Claude — one at a time, or all three in one bot")
-  kex(">= 0.4.0-rc.2")
+  kex(">= 0.4.1")
 
-  entrypoint("src/main.kex")
+  target("slick-ai-bot", entrypoint: "src/main.kex", default: true)
 
   command("muse", run: "tey run muse", description: "A Slick bot that asks the local Muse")
   command("opencode", run: "tey run opencode", description: "A Slick bot that asks the local OpenCode")

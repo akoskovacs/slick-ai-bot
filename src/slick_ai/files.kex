@@ -12,7 +12,7 @@ capability SlickAI.Files do
   # somebody else's.
   foul place(directory: String, content: String) -> Bool do
     if !FS.Directory.exists?(directory)
-      return false if !FS.Directory.create(directory)
+      return false if FS.Directory.create(directory).error?
     end
     return FS.File.write("${directory}/opencode.json", content).ok?
   end

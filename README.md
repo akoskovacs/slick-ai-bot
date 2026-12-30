@@ -62,6 +62,10 @@ In a conversation an operator writes:
   conversation, so it goes on from where that one left off; `/adopt <ai>
   <session id>` hands it over and switches the AI too.
 
+Claude Code keeps its sessions by the folder they were begun in, so the bot
+has to run there to go on from one: `CLAUDE_DIRECTORY=~/Devel/slick tey
+claude`. Close the session at the command line first, or both write to it.
+
 A conversation is a **whole channel** (or a group chat, or a private chat),
 not a thread: everything said in one channel shares one session, so a
 channel can be created for one piece of work, and a session adopted into it

@@ -72,10 +72,10 @@ using SlickAI.Slick, only: [Slick, Told]
 using SlickAI.Muse, as: MuseProvider
 using SlickAI.OpenCode, as: OpenCodeProvider
 using SlickAI.Claude, as: ClaudeProvider
-using SlickAI.Mind, only: [Mind, Muse, OpenCode, Code, Api]
+using SlickAI.Mind, only: [Mind]
 using SlickAI.Bot, only: [Bot]
 using FS
-using Net.HTTP.WebSocket, only: [Text, CloseMessage, Connection]
+using Net.HTTP.WebSocket, only: [TextMessage, CloseMessage, Connection]
 
 foul failed(reason: String) -> Void do
   IO.printError("slick-ai-bot: ${reason}")
@@ -92,7 +92,7 @@ foul required(name: String) -> String do
 end
 
 foul configured(name: String, otherwise: Integer) -> Integer do
-  return ENV.get(name).flatMap { |text| text.to(Integer) }.or(otherwise)
+  return ENV.get(name).into { |text| text.to(Integer) }.or(otherwise)
 end
 
 # An environment variable as the words it lists, separated by commas.
@@ -116,7 +116,7 @@ foul offered(name: String, known: [String]) -> [String] do
 end
 
 foul muse(tooled: Bool) -> Mind do
-  return Muse(MuseProvider.Local {
+  return Mind.Muse(MuseProvider.Local {
     command: ENV.get("MUSE_COMMAND").or("muse"),
     model: ENV.get("MUSE_MODEL").or("").trim,
     effort: ENV.get("MUSE_EFFORT").or("").trim,
@@ -127,7 +127,7 @@ foul muse(tooled: Bool) -> Mind do
 end
 
 foul opencode(tooled: Bool) -> Mind do
-  return OpenCode(OpenCodeProvider.Local {
+  return Mind.OpenCode(OpenCodeProvider.Local {
     command: ENV.get("OPENCODE_COMMAND").or("opencode"),
     model: ENV.get("OPENCODE_MODEL").or("").trim,
     variant: ENV.get("OPENCODE_VARIANT").or("").trim,
@@ -143,7 +143,7 @@ foul claude(tooled: Bool) -> Mind do
   let key = ENV.get("ANTHROPIC_API_KEY").or("").trim
   let model = ENV.get("CLAUDE_MODEL").or("").trim
   if key.empty?
-    return Code(ClaudeProvider.Local {
+    return Mind.Code(ClaudeProvider.Local {
       command: ENV.get("CLAUDE_COMMAND").or("claude"),
       model: model,
       seconds: configured("CLAUDE_SECONDS", tooled then 300 else 120),
@@ -151,7 +151,7 @@ foul claude(tooled: Bool) -> Mind do
       directory: tooled then ENV.get("CLAUDE_DIRECTORY").or("work") else ""
     })
   end
-  return Api(ClaudeProvider.Settings {
+  return Mind.Api(ClaudeProvider.Settings {
     key: key,
     model: model.empty? then ClaudeProvider.MODEL else model,
     maxTokens: configured("CLAUDE_MAX_TOKENS", 1024),
@@ -212,29 +212,25 @@ end
 # far it has now been told. What it knows is written down after each
 # telling.
 foul listening(bot: Bot, socket: Connection, cursor: Integer, state: String) -> (Bot, Integer) do
-  var current = bot
-  var far = cursor
-  var open? = true
-  loop do
-    break if !open?
-    match socket.receiveMessage(timeout: Just(30.seconds)) do
-      Ok(Text(words)) => match SlickAI.Slick.read(words) do
-        Ok(said) => do
-          let (after, told) = heard(current, said)
-          SlickAI.State.saved(after, state)
-          current = after
-          far = told
-        end
-        Error(reason) => IO.printError("slick-ai-bot: ${reason}")
+  match socket.receiveMessage(timeout: Just(30.second)) do
+    Ok(TextMessage(words)) => match SlickAI.Slick.read(words) do
+      Ok(said) => do
+        let (after, far) = heard(bot, said)
+        SlickAI.State.saved(after, state)
+        return listening(after, socket, far, state)
       end
-      Ok(CloseMessage(_, _)) => open? = false
-      Ok(_) => ()
       Error(reason) => do
-        open? = false if reason.kind != Timeout
+        IO.printError("slick-ai-bot: ${reason}")
+        return listening(bot, socket, cursor, state)
       end
     end
+    Ok(CloseMessage(_, _)) => return (bot, cursor)
+    Ok(_) => return listening(bot, socket, cursor, state)
+    Error(reason) => do
+      return listening(bot, socket, cursor, state) if reason.kind == Net.Timeout
+      return (bot, cursor)
+    end
   end
-  return (current, far)
 end
 
 # Where what the bot knows is kept, in a directory that is there.
@@ -246,6 +242,23 @@ foul remembering() -> String do
     FS.Directory.create(folder)
   end
   return path
+end
+
+# Carries the bot and its cursor across reconnections without mutable loop locals.
+foul listeningFor(bot: Bot, cursor: Integer, state: String, pause: Integer) -> Void do
+  match SlickAI.Wire.open(SlickAI.Slick.stream(bot.slick, cursor)) do
+    Ok(socket) => do
+      let (after, far) = listening(bot, socket, cursor, state)
+      listeningFor(after, far, state, pause)
+    end
+    Error(reason) => do
+      IO.printError("slick-ai-bot: ${reason}")
+      let after = SlickAI.Bot.polled(bot)
+      SlickAI.State.saved(after, state)
+      Task.sleep(pause.second)
+      listeningFor(after, cursor, state, pause)
+    end
+  end
 end
 
 main(args) do
@@ -272,25 +285,8 @@ main(args) do
         Error(reason) => IO.printError("slick-ai-bot: could not tell Slick its commands: ${reason}")
       end
       let started = Bot { slick: slick, minds: minds, usual: usual, identity: identity, operators: operators, appointed: identity.operators }
-      var bot = SlickAI.State.restored(started, state)
-      var cursor = 0
-      loop do
-        match SlickAI.Wire.open(SlickAI.Slick.stream(slick, cursor)) do
-          Ok(socket) => do
-            let (after, far) = listening(bot, socket, cursor, state)
-            bot = after
-            cursor = far
-          end
-          Error(reason) => do
-            # A Slick that cannot tell the bot what happens is looked at
-            # instead, the way the old bots always did.
-            IO.printError("slick-ai-bot: ${reason}")
-            bot = SlickAI.Bot.polled(bot)
-            SlickAI.State.saved(bot, state)
-            Task.sleep(pause.seconds)
-          end
-        end
-      end
+      let bot = SlickAI.State.restored(started, state)
+      listeningFor(bot, 0, state, pause)
     end
   end
 end

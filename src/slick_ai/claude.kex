@@ -78,11 +78,11 @@ let said(exitCode, printed) do
   match JSON.parse(printed.trim) do
     Error(_) => Error("claude exited ${exitCode} without an answer")
     Ok(value) => do
-      let fields : {String: Any} = value
+      let fields = JSON.fields(value).or({})
       let words = "${fields.get("result").or("")}".trim
       return Error("claude could not answer: ${words}") if exitCode != 0 || fields.get("is_error").or(false) == true
 
-      let refused : [Any] = fields.get("permission_denials").or([])
+      let refused = fields.get("permission_denials").into { |each| JSON.items(each) }.or([])
       let wanted = refused.map { |each| want(each) }
       return Error("claude answered with no text") if words.empty? && wanted.empty?
 
@@ -123,12 +123,12 @@ let apiSaid(status, answer) do
   match JSON.parse(answer) do
     Error(_) => Error("Anthropic answered ${status} with something that is not JSON")
     Ok(value) => do
-      let fields : {String: Any} = value
+      let fields = JSON.fields(value).or({})
       return Error(failure(status, fields)) if status < 200 || status > 299
 
-      let content : [Any] = fields.get("content").or([])
-      let texts = content.flatMap { |each|
-        let block : {String: Any} = each
+      let content = fields.get("content").into { |each| JSON.items(each) }.or([])
+      let texts = content.into { |each|
+        let block = JSON.fields(each).or({})
         block.get("type").or("") == "text" then ["${block.get("text").or("")}"] else []
       }
       texts.empty? then Error("Claude answered with no text") else Ok(Answer { text: texts.join("\n").trim })
@@ -153,21 +153,19 @@ private do
 
   # A refused tool as the API of `claude` tells it: `tool_name`, and a
   # `tool_input` whose telling part depends on the tool.
-  want : Any -> Want
+  want : JSON.Value -> Want
   let want(given) do
-    let fields : {String: Any} = given
-    let none : {String: Any} = {}
-    let input : {String: Any} = fields.get("tool_input").or(none)
+    let fields = JSON.fields(given).or({})
+    let input = fields.get("tool_input").into { |each| JSON.fields(each) }.or({})
     let telling = ["command", "file_path", "url", "query", "pattern", "path"]
-      .flatMap { |name| input.get(name).map { |found| ["${found}"] }.or([]) }
+      .into { |name| input.get(name).map { |found| ["${found}"] }.or([]) }
     Want { tool: "${fields.get("tool_name").or("")}", detail: telling.first.or(JSON.stringify(input)).take(600) }
   end
 
   # Why a request failed, in the API's words when it gave any.
-  failure : Integer -> {String: Any} -> String
+  failure : Integer -> {String: JSON.Value} -> String
   let failure(status, fields) do
-    let none : {String: Any} = {}
-    let detail : {String: Any} = fields.get("error").or(none)
+    let detail = fields.get("error").into { |each| JSON.fields(each) }.or({})
     let words = "${detail.get("message").or("")}"
     words.empty? then "Anthropic answered ${status}" else "Anthropic answered ${status}: ${words}"
   end

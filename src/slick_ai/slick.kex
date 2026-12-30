@@ -105,13 +105,13 @@ let WINDOW = 100
 
 me : Slick -> Result<Identity, String>
 foul me(slick) do
-  let fields : {String: Any} = asked(slick, "GET", "/api/me", "").try
-  let listed : [Any] = fields.get("organizations").or([])
+  let fields = JSON.fields(asked(slick, "GET", "/api/me", "").try).or({})
+  let listed = fields.get("organizations").into { |each| JSON.items(each) }.or([])
   let slugs = listed.map { |each|
-    let organization : {String: Any} = each
+    let organization = JSON.fields(each).or({})
     "${organization.get("slug").or("")}"
   }
-  let operators : [Any] = fields.get("operators").or([])
+  let operators = fields.get("operators").into { |each| JSON.items(each) }.or([])
   return Ok(Identity {
     id: text(fields, "id"),
     name: text(fields, "name"),
@@ -136,9 +136,9 @@ let group(id) = "groups/${id}"
 # The names of an organization's channels.
 channels : Slick -> String -> Result<[String], String>
 foul channels(slick, organization) do
-  let listed : [Any] = asked(slick, "GET", "/api/${organization}/channels", "").try
+  let listed = JSON.items(asked(slick, "GET", "/api/${organization}/channels", "").try).or([])
   return Ok(listed.map { |each|
-    let found : {String: Any} = each
+    let found = JSON.fields(each).or({})
     text(found, "name")
   })
 end
@@ -146,9 +146,9 @@ end
 # The group chats the bot is in, in an organization: each by its id.
 groups : Slick -> String -> Result<[String], String>
 foul groups(slick, organization) do
-  let listed : [Any] = asked(slick, "GET", "/api/${organization}/groups", "").try
+  let listed = JSON.items(asked(slick, "GET", "/api/${organization}/groups", "").try).or([])
   return Ok(listed.map { |each|
-    let found : {String: Any} = each
+    let found = JSON.fields(each).or({})
     text(found, "id")
   })
 end
@@ -156,9 +156,9 @@ end
 # The people the bot has a private chat with — not the other bots.
 chats : Slick -> String -> Result<[String], String>
 foul chats(slick, organization) do
-  let listed : [Any] = asked(slick, "GET", "/api/${organization}/dm", "").try
-  return Ok(listed.flatMap { |each|
-    let found : {String: Any} = each
+  let listed = JSON.items(asked(slick, "GET", "/api/${organization}/dm", "").try).or([])
+  return Ok(listed.into { |each|
+    let found = JSON.fields(each).or({})
     found.get("bot").or(false) == true then [] else [text(found, "person")]
   })
 end
@@ -167,9 +167,9 @@ end
 # `since` (milliseconds since 1970), oldest first.
 answers : Slick -> String -> Integer -> Result<[Given], String>
 foul answers(slick, organization, since) do
-  let listed : [Any] = asked(slick, "GET", "/api/${organization}/answers?after=${since}", "").try
+  let listed = JSON.items(asked(slick, "GET", "/api/${organization}/answers?after=${since}", "").try).or([])
   return Ok(listed.map { |each|
-    let found : {String: Any} = each
+    let found = JSON.fields(each).or({})
     let name = text(found, "channel")
     let grouping = text(found, "group")
     Given {
@@ -188,9 +188,9 @@ end
 # oldest first.
 invocations : Slick -> String -> Integer -> Result<[Use], String>
 foul invocations(slick, organization, since) do
-  let listed : [Any] = asked(slick, "GET", "/api/${organization}/invocations?after=${since}", "").try
+  let listed = JSON.items(asked(slick, "GET", "/api/${organization}/invocations?after=${since}", "").try).or([])
   return Ok(listed.map { |each|
-    let found : {String: Any} = each
+    let found = JSON.fields(each).or({})
     let name = text(found, "channel")
     let grouping = text(found, "group")
     Use {
@@ -211,7 +211,7 @@ end
 recent : Slick -> String -> String -> Result<[Message], String>
 foul recent(slick, organization, place) do
   let path = "/api/${organization}/${place}/messages?limit=${WINDOW}"
-  let listed : [Any] = asked(slick, "GET", path, "").try
+  let listed = JSON.items(asked(slick, "GET", path, "").try).or([])
   return Ok(listed.map { |each| message(each) })
 end
 
@@ -219,7 +219,7 @@ end
 thread : Slick -> String -> String -> String -> Result<[Message], String>
 foul thread(slick, organization, place, root) do
   let path = "/api/${organization}/${place}/messages?thread=${root}"
-  let listed : [Any] = asked(slick, "GET", path, "").try
+  let listed = JSON.items(asked(slick, "GET", path, "").try).or([])
   return Ok(listed.map { |each| message(each) })
 end
 
@@ -278,7 +278,7 @@ foul read(said) do
   match JSON.parse(said) do
     Error(reason) => return Error("Slick told something that is not JSON: ${reason}")
     Ok(value) => do
-      let fields : {String: Any} = value
+      let fields = JSON.fields(value).or({})
       let cursor = whole(fields, "cursor")
       let kind = text(fields, "kind")
       return Ok(Again(cursor)) if kind == "reset"
@@ -299,7 +299,7 @@ end
 
 private do
   # One request, and the JSON it was answered with.
-  foul asked(slick: Slick, method: String, path: String, body: String) -> Result<Any, String> do
+  foul asked(slick: Slick, method: String, path: String, body: String) -> Result<JSON.Value, String> do
     let headers = [("Authorization", "Bearer ${slick.token}")]
     let (status, answer) = SlickAI.Wire.send(method, "${slick.base}${path}", headers, body).try
     return Error("Slick answered ${status} to ${method} ${path}: ${answer}") if status < 200 || status > 299
@@ -310,9 +310,9 @@ private do
     end
   end
 
-  message : Any -> Message
+  message : JSON.Value -> Message
   let message(value) do
-    let fields : {String: Any} = value
+    let fields = JSON.fields(value).or({})
     Message {
       id: text(fields, "id"),
       userId: text(fields, "user"),
@@ -325,9 +325,9 @@ private do
     }
   end
 
-  text : {String: Any} -> String -> String
+  text : {String: JSON.Value} -> String -> String
   let text(fields, name) = "${fields.get(name).or("")}"
 
-  whole : {String: Any} -> String -> Integer
+  whole : {String: JSON.Value} -> String -> Integer
   let whole(fields, name) = "${fields.get(name).or(0)}".to(Integer).or(0)
 end

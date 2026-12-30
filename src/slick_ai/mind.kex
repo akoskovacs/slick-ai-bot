@@ -16,10 +16,6 @@
 # work into another's.
 module SlickAI.Mind
 
-using SlickAI.Muse, only: [Local]
-using SlickAI.OpenCode, only: [Local]
-using SlickAI.Claude, only: [Local, Settings]
-
 type Mind = Muse(SlickAI.Muse.Local) | OpenCode(SlickAI.OpenCode.Local) | Code(SlickAI.Claude.Local) | Api(SlickAI.Claude.Settings)
 
 # One thing said: by the "user", or by the "assistant".
@@ -70,7 +66,7 @@ let told(Muse(local)) do
     "Write": "Write (write a file)",
     "Web": "Web (use the web)"
   }
-  let described = local.tools.flatMap { |tool| known.get(tool).map { |shown| [shown] }.or([]) }.join(", ")
+  let described = local.tools.into { |tool| known.get(tool).map { |shown| [shown] }.or([]) }.join(", ")
   [
     "Some things need a person's permission: ${described}. When you need",
     "one of them, say in a sentence what you were about to do, and put on",
@@ -87,7 +83,7 @@ let told(OpenCode(local)) do
     "Write": "Write (write a file)",
     "Web": "Web (use the web)"
   }
-  let described = local.tools.flatMap { |tool| known.get(tool).map { |shown| [shown] }.or([]) }.join(", ")
+  let described = local.tools.into { |tool| known.get(tool).map { |shown| [shown] }.or([]) }.join(", ")
   [
     "Some things need a person's permission: ${described}. When you need",
     "one of them, just try to use it: when it needs permission you are",
