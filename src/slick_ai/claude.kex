@@ -32,6 +32,8 @@ record Local do
   model : String = ""
   # How long an answer may take.
   seconds : Integer = 120
+  # How long it may be silent while it thinks; 0 for as long as it likes.
+  quiet : Integer = 0
   # The tools it is given, as `claude --tools` takes them: "" for none,
   # "default" for all of Claude Code's, or names ("Bash,Read,WebSearch").
   tools : String = ""
@@ -100,9 +102,12 @@ foul answered(local: Local, system: String, ask: Ask, tell: SlickAI.Progress.Ste
   let run = arguments(local, system, ask)
   let placed = ["-c", THERE, "sh", local.directory, local.command] + run
   let program = local.directory.empty? then local.command else "sh"
-  match SlickAI.Shell.follow(program, local.directory.empty? then run else placed, local.seconds, ~SlickAI.Progress.claude, tell) do
+  match SlickAI.Shell.follow(program, local.directory.empty? then run else placed, local.seconds, ~SlickAI.Progress.claude, tell, SlickAI.Progress.Patience { thinking: local.quiet }) do
     Ok((exitCode, printed)) => return said(exitCode, printed)
-    Error(reason) => return Error("${local.command} could not be run: ${reason}")
+    Error(reason) => do
+      return Error(reason) if reason.startsWith?(SlickAI.Progress.STOPPED)
+      return Error("${local.command} could not be run: ${reason}")
+    end
   end
 end
 

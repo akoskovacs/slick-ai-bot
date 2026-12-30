@@ -3,7 +3,7 @@
 # The local Muse, OpenCode and Claude Code are commands, and they are run
 # through here. A spec replaces it, the way it replaces `SlickAI.Wire`.
 using FS
-using SlickAI.Progress, only: [Progress, Step, Unfinished]
+using SlickAI.Progress, only: [Progress, Patience, Step, Unfinished]
 
 capability SlickAI.Shell do
   # Runs a program with its arguments, each passed as it is — no shell reads
@@ -16,27 +16,34 @@ capability SlickAI.Shell do
   end
 
   # Runs a program as `run` does, telling meanwhile what it is doing: `step`
-  # makes that out of what it has printed so far (SlickAI.Progress).
-  foul follow(command: String, arguments: [String], seconds: Integer, step: String -> Progress, tell: Step -> Void) -> Result<(Integer, String), String> do
+  # makes that out of what it has printed so far (SlickAI.Progress). It is
+  # stopped after `seconds`, or when it is silent for longer than `patience`.
+  foul follow(command: String, arguments: [String], seconds: Integer, step: String -> Progress, tell: Step -> Void, patience: Patience = Patience {}) -> Result<(Integer, String), String> do
     # What a program prints is only had once it ends, so it prints to a file.
     match FS.Directory.createTemporary("slick-ai-bot") do
       Error(reason) => return Error("${reason}")
       Ok(folder) => do
         let path = "${folder}/printed"
+        let script = "echo $$ >\"$1.pid\"; out=\"$1\"; shift; exec \"$@\" >\"$out\""
         let work = Task.start do
-          let ended = System.run("sh", ["-c", "out=\"$1\"; shift; exec \"$@\" >\"$out\"", "sh", path, command] + arguments, seconds * 1000)
-          (ended, FS.File.read(path).or(""))
+          System.run("sh", ["-c", script, "sh", path, command] + arguments, seconds * 1000)
         end
-        let outcome = SlickAI.Progress.waited(work, { FS.File.read(path).or("") }, step, tell)
+        let outcome = SlickAI.Progress.waited(work, { FS.File.read(path).or("") }, step, tell, patience)
+        SlickAI.Progress.stop(work, FS.File.read("${path}.pid").or("")) if outcome.error?
+        let printed = FS.File.read(path).or("")
         FS.Directory.deleteAll(folder)
         match outcome do
-          Ok((Ok(finished), printed)) => return Ok((finished.exitCode, printed))
-          Ok((Error(reason), printed)) => do
-            let written = step(printed).written
-            tell(Unfinished(written)) if !written.empty?
-            return Error(reason)
+          Ok(Ok(finished)) => return Ok((finished.exitCode, printed))
+          Ok(Error(reason)) => do
+            return Error(reason) if !reason.startsWith?("timed out")
+
+            tell(Unfinished(step(printed).written))
+            return Error("${SlickAI.Progress.STOPPED} after ${SlickAI.Progress.spelled(seconds)}, the longest I may take.")
           end
-          Error(reason) => return Error("${reason}")
+          Error(reason) => do
+            tell(Unfinished(step(printed).written))
+            return Error("${reason}")
+          end
         end
       end
     end

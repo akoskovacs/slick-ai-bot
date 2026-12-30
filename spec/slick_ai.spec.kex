@@ -218,7 +218,7 @@ end
 make Quiet, implement: SlickAI.Shell do
   foul run(command: String, arguments: [String], seconds: Integer) -> Result<(Integer, String), String> = Error("not scripted")
 
-  foul follow(command: String, arguments: [String], seconds: Integer, step: String -> SlickAI.Progress.Progress, tell: SlickAI.Progress.Step -> Void) -> Result<(Integer, String), String> do
+  foul follow(command: String, arguments: [String], seconds: Integer, step: String -> SlickAI.Progress.Progress, tell: SlickAI.Progress.Step -> Void, patience: SlickAI.Progress.Patience) -> Result<(Integer, String), String> do
     @recorder.noted("CLAUDE ${arguments.join(" ")}")
     return Ok((0, "{\"type\":\"result\",\"result\":\"Done.\",\"session_id\":\"s1\"}"))
   end
@@ -290,6 +290,47 @@ describe("SlickAI.Bot, a permission taken back") do
     let recorder = Process.spawn(Recorder {})
     let after = lookedAt(Bot { ...bot, operators: ["u9"] }, recorder, changed, denied)
     Assert.equal(after.granted.get(place), Just(["Bash", "Read"]))
+  end
+end
+
+describe("SlickAI.Shell, a program that is stopped") do
+  let writes = { |printed: String| SlickAI.Progress.Progress { written: printed.trim } }
+
+  it("is stopped when it is silent, and what it had written is told") do
+    let recorder = Process.spawn(Recorder {})
+    let tell = do |step: SlickAI.Progress.Step|
+      recorder.noted("${step}")
+      ()
+    end
+    let began = Time.monotonicNanos
+    let ended = SlickAI.Shell.follow("sh", ["-c", "echo half; exec sleep 71.325"], 60, writes, tell, SlickAI.Progress.Patience { thinking: 1 })
+    Assert.equal(ended, Error("I was stopped after 1 second without a sign of life."))
+    Assert.truthy((Time.monotonicNanos - began) / 1000000000 < 8)
+    Assert.truthy(recorder.listed().or([]).last.or("").contains?("Unfinished"))
+    let Ok(left) = System.run("pgrep", ["-f", "sleep 71.325"])
+    Assert.equal(left.stdout.trim, "")
+  end
+
+  it("is waited for while it goes on printing, or a tool runs") do
+    let patience = SlickAI.Progress.Patience { thinking: 1 }
+    let prints = SlickAI.Shell.follow("sh", ["-c", "for i in 1 2 3 4 5 6; do echo $i; sleep 0.4; done"], 60, writes, { |_| () }, patience)
+    Assert.truthy(prints.ok?)
+    let working = { |printed: String| SlickAI.Progress.Progress { busy?: true } }
+    Assert.truthy(SlickAI.Shell.follow("sleep", ["2.5"], 60, working, { |_| () }, patience).ok?)
+  end
+
+  it("is stopped when it has had all its time") do
+    let ended = SlickAI.Shell.follow("sleep", ["9"], 1, writes, { |_| () })
+    Assert.equal(ended, Error("I was stopped after 1 second, the longest I may take."))
+  end
+
+  it("knows when Claude waits for a tool") do
+    let bash = toolUse("Bash", {"command": "sleep 500"})
+    let answered = "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\"}]}}\n"
+    Assert.falsy(SlickAI.Progress.busy?(""))
+    Assert.truthy(SlickAI.Progress.busy?(bash))
+    Assert.truthy(SlickAI.Progress.busy?(bash + bash + answered))
+    Assert.falsy(SlickAI.Progress.busy?(bash + answered))
   end
 end
 

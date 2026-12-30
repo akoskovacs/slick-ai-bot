@@ -12,6 +12,27 @@ using JSON
 record Progress do
   doing : String = ""
   written : String = ""
+  # Whether a tool it uses is still running: it is silent then.
+  busy? : Bool = false
+end
+
+# How long an AI may be silent before it is stopped, in seconds.
+record Patience do
+  # While it thinks; 0 for one that is always silent, and so never stopped.
+  thinking : Integer = 0
+  # While a tool runs: longer than Claude Code lets a command take, which
+  # is ten minutes.
+  working : Integer = 900
+end
+
+# What is waited for, as it was at the last look.
+record Watch do
+  last : Progress = Progress {}
+  # How much had been printed, and for how many looks it has been that much.
+  size : Integer = 0
+  still : Integer = 0
+  # Looks since what it is doing was last told.
+  looks : Integer = 0
 end
 
 # What is told while it works, and when it was stopped halfway.
@@ -25,27 +46,71 @@ let EVERY = 500
 # status back after thirty seconds, and what is being written too.
 let AGAIN = 40
 
+# How the reason starts when an AI was stopped, and did not fail by itself.
+let STOPPED = "I was stopped"
+
 # Waits for a program to end, and tells what it is doing and writing: when
 # that changes, and again every so often while it does not. `printed` reads
-# what it has printed so far, and `step` says what that means.
-foul waited(work: Task<X>, printed: Block<String>, step: String -> Progress, tell: Step -> Void, last: Progress = Progress {}, looks: Integer = 0) -> X or! Any do
+# what it has printed so far, and `step` says what that means. One that is
+# silent for longer than `patience` allows is not waited for: an `Error`
+# that starts with STOPPED.
+foul waited(work: Task<X>, printed: Block<String>, step: String -> Progress, tell: Step -> Void, patience: Patience = Patience {}, watch: Watch = Watch {}) -> X or! Any do
   match work.await(EVERY) do
     Error(:timeout) => do
-      let now = step(printed())
-      let due? = looks + 1 >= AGAIN
-      tell(Doing(now.doing)) if due? || now.doing != last.doing
-      tell(Written(now.written)) if !now.written.empty? && (due? || now.written != last.written)
-      return waited(work, printed, step, tell, now, due? then 0 else looks + 1)
+      let sofar = printed()
+      let now = step(sofar)
+      let due? = watch.looks + 1 >= AGAIN
+      tell(Doing(now.doing)) if due? || now.doing != watch.last.doing
+      tell(Written(now.written)) if !now.written.empty? && (due? || now.written != watch.last.written)
+
+      let still = sofar.count == watch.size then watch.still + 1 else 0
+      let most = now.busy? then patience.thinking.max(patience.working) else patience.thinking
+      if patience.thinking > 0 && still * EVERY >= most * 1000
+        return Error("${STOPPED} after ${spelled(most)} without a sign of life.")
+      end
+      return waited(work, printed, step, tell, patience, Watch { last: now, size: sofar.count, still: still, looks: due? then 0 else watch.looks + 1 })
     end
     ended => return ended
   end
+end
+
+# Ends a program that is still running, by its process id as text: asked
+# first, so that it can end what it started itself, and made to when it
+# does not.
+foul stop(work: Task<X>, written: String) -> Void do
+  let id = written.trim.to(Integer).or(0)
+  return if id <= 1
+
+  System.run("kill", ["-TERM", "${id}"])
+  System.run("kill", ["-KILL", "${id}"]) if work.await(10.second).error?
+  ()
+end
+
+# A length of time in words: "5 minutes", "90 seconds".
+let spelled(seconds: Integer) -> String do
+  return "1 second" if seconds == 1
+  return "${seconds} seconds" if seconds < 60 || seconds % 60 != 0
+
+  seconds == 60 then "1 minute" else "${seconds / 60} minutes"
 end
 
 # For an AI that does not say what it is doing: only that it still is.
 let unsaid(_: String) -> Progress = Progress {}
 
 # What Claude Code is doing and has written, from the events it has printed.
-let claude(printed: String) -> Progress = Progress { doing: tooling(printed), written: written(printed) }
+let claude(printed: String) -> Progress = Progress { doing: tooling(printed), written: written(printed), busy?: busy?(printed) }
+
+# Whether Claude Code waits for a tool: it has used more than have answered.
+let busy?(printed: String) -> Bool do
+  let counted = { |event: String, block: String|
+    printed
+      .split("\n")
+      .filter { |line| line.contains?("\"type\":\"${event}\"") }
+      .map { |line| line.split("\"type\":\"${block}\"").count - 1 }
+      .sum
+  }
+  counted("assistant", "tool_use") > counted("user", "tool_result")
+end
 
 # The newest message Claude Code has written anything in, as far as it has:
 # its text comes in pieces, each an event. What a helper of its own writes

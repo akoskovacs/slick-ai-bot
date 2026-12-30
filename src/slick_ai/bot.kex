@@ -41,7 +41,7 @@
 module SlickAI.Bot
 
 using SlickAI.Inbox, only: [Inbox]
-using SlickAI.Progress, only: [Step, Doing, Written, Unfinished]
+using SlickAI.Progress, only: [Step, Doing, Written, Unfinished, STOPPED]
 using SlickAI.Slick, only: [Slick, Identity, Message, Given, Happening]
 using SlickAI.Mind, only: [Mind, Turn, Ask, Want]
 
@@ -410,6 +410,13 @@ foul polled(bot) do
   return Bot { ...after, primed?: bot.primed? || after.faults == current.faults }
 end
 
+# What is asked when the AI was stopped halfway. Any answer but the last
+# has it go on, as the answer to a form does.
+let GO_ON = "[?] Go on from here: Carry on | Leave it"
+
+# The answer that leaves it.
+let LEFT = "Go on from here: Leave it"
+
 # What the bot puts on a message it has seen and will come to.
 let SEEN = "👀"
 
@@ -739,6 +746,8 @@ private do
   foul settled(bot: Bot, organization: String, reply: Given) -> Bot do
     let key = "${organization}/${reply.place}"
     let operator? = operates?(bot, reply.userId)
+    return bot if reply.answer.trim == LEFT
+
     let decided = decision(reply.answer)
     let mode = chosenMode(reply.answer)
     let ai = chosenAI(bot, reply.answer)
@@ -912,14 +921,15 @@ private do
       match step do
         Doing(what) => SlickAI.Slick.noting(bot.slick, organization, place, what.empty? then THINKING else what, THINKING_SECONDS)
         Written(text) => written(bot, organization, place, root, text) if !hushed?(text)
-        Unfinished(text) => says(bot, organization, place, root, "${text}\n\n_I was stopped before I had finished this._") if !hushed?(text)
+        Unfinished(text) => says(bot, organization, place, root, "${text}\n\n_Not finished._") if !text.empty? && !hushed?(text)
       end
       ()
     end
     match SlickAI.Mind.answered(mind, system, turns, ask, tell) do
       Error(reason) => do
         IO.printError("slick-ai-bot: ${reason}")
-        says(bot, organization, place, root, "I could not answer that: ${reason}")
+        written(bot, organization, place, root, "")
+        says(bot, organization, place, root, reason.startsWith?(STOPPED) then "${reason}\n${GO_ON}" else "I could not answer that: ${reason}")
         return Bot { ...bot, sessions: sessions, awaited: bot.awaited.delete(key) }
       end
       Ok(answer) => do

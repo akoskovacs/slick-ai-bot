@@ -59,7 +59,11 @@
 # Claude:
 #   CLAUDE_COMMAND        the local Claude Code; `claude` unless set
 #   CLAUDE_MODEL          the model; each Claude's own default unless set
-#   CLAUDE_SECONDS        how long it may take; 120 without tools, 300 with
+#   CLAUDE_SECONDS        how long it may take; 120 without tools, and an
+#                         hour with
+#   CLAUDE_QUIET_SECONDS  how long it may be silent while it thinks; 300
+#                         unless set, and 0 for no limit. While a tool runs
+#                         it is at least fifteen minutes.
 #   CLAUDE_TOOLS          which tools, as `claude --tools` takes them; all
 #                         of Claude Code's ("default") unless set
 #   CLAUDE_DIRECTORY      where it runs with tools; ./work unless set
@@ -147,7 +151,8 @@ foul claude(tooled: Bool) -> Mind do
     return Mind.Code(ClaudeProvider.Local {
       command: ENV.get("CLAUDE_COMMAND").or("claude"),
       model: model,
-      seconds: configured("CLAUDE_SECONDS", tooled then 300 else 120),
+      seconds: configured("CLAUDE_SECONDS", tooled then 3600 else 120),
+      quiet: configured("CLAUDE_QUIET_SECONDS", 300),
       tools: tooled then ENV.get("CLAUDE_TOOLS").or("default") else "",
       directory: tooled then ENV.get("CLAUDE_DIRECTORY").or("work") else ""
     })
